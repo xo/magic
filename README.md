@@ -115,11 +115,11 @@ The options change how a call detects:
 | `WithAll()` | keeps every match, one on each line of `Description`, and one in each entry of `Matches` | `MAGIC_CONTINUE` |
 | `WithDecompress()` | identifies what is inside compressed data | `MAGIC_COMPRESS` |
 | `WithUncompressNoReport()` | identifies what is inside compressed data, and does not name the compression | `MAGIC_COMPRESS_TRANSP` |
-| `WithLimit(n)` | reads and examines n bytes. The default is 7 MiB | `bytes_max` |
+| `WithLimit(n)` | reads and examines n bytes. The default is 7 MiB, and 0 reads none | `bytes_max` |
 | `WithRaw()` | keeps the characters that cannot be printed, which are octal escapes by default | `MAGIC_RAW` |
 | `WithFollowSymlinks()` | identifies the target of a link | `MAGIC_SYMLINK` |
 | `WithDevices()` | reads a device | `MAGIC_DEVICES` |
-| `WithErrors()` | returns an error where libmagic reports one, instead of a description of the fault | `MAGIC_ERROR` |
+| `WithErrors()` | returns an error where libmagic reports one, instead of a description of the fault. The Result keeps the other forms | `MAGIC_ERROR` |
 | `WithoutCheck(c)` | turns off one built-in test, such as `CheckJSON` | `MAGIC_NO_CHECK_*` |
 | `WithExtraRules()` | adds the rules of magic that libmagic does not have | none |
 

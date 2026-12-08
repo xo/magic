@@ -211,6 +211,34 @@ func TestErrors(t *testing.T) {
 	}
 }
 
+// TestLimitZero reads no bytes, as file does with -P bytes=0.
+func TestLimitZero(t *testing.T) {
+	t.Parallel()
+	gif := filepath.Join("testdata", "gif.gif")
+	data, err := os.ReadFile(gif)
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	for name, detect := range map[string]func() (Result, error){
+		"Detect":     func() (Result, error) { return Detect(context.Background(), data, WithLimit(0)) },
+		"DetectFile": func() (Result, error) { return DetectFile(context.Background(), gif, WithLimit(0)) },
+		"DetectReader": func() (Result, error) {
+			return DetectReader(context.Background(), bytes.NewReader(data), WithLimit(0))
+		},
+	} {
+		r, err := detect()
+		if err != nil {
+			t.Fatalf("%s: expected no error, got: %v", name, err)
+		}
+		if exp := "empty"; r.Description != exp {
+			t.Errorf("%s: expected %q, got: %q", name, exp, r.Description)
+		}
+		if exp := "application/x-empty"; r.MIME != exp {
+			t.Errorf("%s: expected %q, got: %q", name, exp, r.MIME)
+		}
+	}
+}
+
 // TestConcurrent detects from many goroutines at once, which -race checks.
 func TestConcurrent(t *testing.T) {
 	t.Parallel()

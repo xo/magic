@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/ulikunitz/xz v0.5.17
-	github.com/xo/magic v0.6.0
+	github.com/xo/magic v0.10.1
 )
 
 // In this repository, the module builds against the working tree. Go ignores

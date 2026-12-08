@@ -197,14 +197,19 @@ func TestDetectFSDevice(t *testing.T) {
 func TestDetectFSErrors(t *testing.T) {
 	t.Parallel()
 	fsys := testFS(t)
-	for _, test := range []struct{ name, exp string }{
-		{"missing", "magic: cannot stat `missing' (No such file or directory)"},
-		{"broken", "magic: broken symbolic link to nowhere (No such file or directory)"},
-		{"secret", "magic: Unreadable file"},
+	// A form that libmagic finds is kept: with -E, file prints the MIME
+	// type of a broken link.
+	for _, test := range []struct{ name, exp, mime string }{
+		{"missing", "magic: cannot stat `missing' (No such file or directory)", ""},
+		{"broken", "magic: broken symbolic link to nowhere (No such file or directory)", "inode/symlink"},
+		{"secret", "magic: Unreadable file", ""},
 	} {
-		_, err := DetectFS(context.Background(), fsys, test.name, WithErrors())
+		r, err := DetectFS(context.Background(), fsys, test.name, WithErrors())
 		if err == nil || err.Error() != test.exp {
 			t.Errorf("expected %q, got: %v", test.exp, err)
+		}
+		if r.MIME != test.mime {
+			t.Errorf("%s: expected %q, got: %q", test.name, test.mime, r.MIME)
 		}
 	}
 	if _, err := DetectFS(context.Background(), nil, "a.gif"); !errors.Is(err, errNoFS) {

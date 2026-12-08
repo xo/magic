@@ -7,7 +7,7 @@ proposal below in six places:
 1. A `Result` comes from one walk of the engine for each form, not from one
    walk (D46).
 2. An `Option` returns an error, so that `WithLimit` can refuse a limit that
-   is not positive.
+   is negative. A limit of 0 reads no bytes (D71).
 3. `WithDecompress` decodes the formats whose decoder the program imports
    from `compress/` (D45).
 4. `ErrStopped` is the error of a detection whose context is done.
@@ -141,7 +141,7 @@ func WithAll() Option
 func WithDecompress() Option
 
 // WithLimit sets how many bytes are read and examined. The default is
-// 7 MiB, as in libmagic.
+// 7 MiB, as in libmagic. With 0, no bytes are read (D71).
 func WithLimit(n int) Option
 
 // WithRaw keeps characters that cannot be printed, as MAGIC_RAW does. By

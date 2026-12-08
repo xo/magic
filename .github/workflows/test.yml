@@ -87,7 +87,8 @@ jobs:
         run: go run ./cmd/file testdata/gif.gif testdata/utf8.txt testdata/xlsx.xlsx
 
   # A program that imports magic builds for every target of Go. This builds
-  # the packages for targets that have no runner.
+  # and vets the root module, compress/xz and compress/zstd for targets that
+  # have no runner, among them the systems of 32 bits.
   cross:
     name: build for other targets
     runs-on: ubuntu-latest
@@ -107,7 +108,10 @@ jobs:
             linux/386 linux/arm linux/riscv64 linux/ppc64le linux/s390x \
             linux/loong64 windows/386 android/arm64 js/wasm wasip1/wasm; do
             echo "$t"
-            GOOS=${t%/*} GOARCH=${t#*/} go build ./...
+            for m in . compress/xz compress/zstd; do
+              (cd "$m" && GOOS=${t%/*} GOARCH=${t#*/} go build ./... &&
+                GOOS=${t%/*} GOARCH=${t#*/} go vet ./...)
+            done
           done
 
   # magic builds and passes its tests under TinyGo, for programs such as the

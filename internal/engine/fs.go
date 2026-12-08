@@ -360,17 +360,20 @@ func strerror(err error) string {
 		if s, ok := errnoText[errno]; ok {
 			return s
 		}
-		s := errno.Error()
-		return strings.ToUpper(s[:1]) + s[1:]
 	}
 	switch {
 	case err == nil:
 		return "Success"
 	case errors.Is(err, fs.ErrNotExist):
-		// The error of an FS that is not of the os package has no errno.
+		// The error of an FS that is not of the os package has no errno,
+		// and the errno of Windows has a text of its own. file prints the
+		// text of the C library.
 		return "No such file or directory"
 	case errors.Is(err, fs.ErrPermission):
 		return "Permission denied"
+	case errors.As(err, &errno):
+		s := errno.Error()
+		return strings.ToUpper(s[:1]) + s[1:]
 	}
 	return err.Error()
 }

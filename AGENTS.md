@@ -187,8 +187,8 @@ cd internal/table && go generate
 ```
 
 `gofmt -l .` prints nothing when every file is formatted. CI runs the other
-commands on every runner, and builds for the targets that have no runner
-(D12, D47). It runs no oracle (D58): run the test module before you push a
+commands on every runner. For the targets that have no runner, it builds
+and vets the root module, `compress/xz` and `compress/zstd` (D12, D47). It runs no oracle (D58): run the test module before you push a
 change of the port or the walker. On linux/amd64, CI also
 fails on a file that gofmt would change (D54), and runs golangci-lint with
 `.golangci.yml` (D56). Run it before you push:

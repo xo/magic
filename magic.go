@@ -261,41 +261,60 @@ func wrap(err error) error {
 // form with a walk of its own, and so does the port, so that each form is
 // the one of libmagic (D46). With WithExtraRules, the rules of magic then
 // change the result, and read the start of the content with head (D67).
+//
+// A form that fails is "", and the other forms are still found, as each
+// call of libmagic fails on its own. detect returns the Result with the
+// first error. It stops at once when the context is done.
 func (o *options) detect(run func(engine.Call) (string, error), head func() ([]byte, error)) (Result, error) {
-	call := func(f engine.Flags) ([]string, error) {
+	var first error
+	// form runs the engine with f, and reports whether detect goes on.
+	form := func(f engine.Flags) (string, bool) {
+		out, err := run(engine.Call{Flags: f, Limit: o.engineLimit()})
+		if err == nil {
+			return out, true
+		}
+		err = wrap(err)
+		if errors.Is(err, ErrStopped) {
+			first = err
+			return "", false
+		}
+		if first == nil {
+			first = err
+		}
+		return "", true
+	}
+	call := func(f engine.Flags) ([]string, bool) {
 		f |= o.flags
 		if o.all {
 			f |= engine.Continue
 		}
-		out, err := run(engine.Call{Flags: f, Limit: o.limit()})
-		if err != nil {
-			return nil, wrap(err)
+		out, ok := form(f)
+		if !o.all || out == "" {
+			return []string{out}, ok
 		}
-		if !o.all {
-			return []string{out}, nil
-		}
-		return o.split(out), nil
+		return o.split(out), ok
 	}
-	desc, err := call(engine.None)
-	if err != nil {
-		return Result{}, err
+	stopped := func() (Result, error) { return Result{}, first }
+	desc, ok := call(engine.None)
+	if !ok {
+		return stopped()
 	}
-	mime, err := call(engine.MimeType)
-	if err != nil {
-		return Result{}, err
+	mime, ok := call(engine.MimeType)
+	if !ok {
+		return stopped()
 	}
 	ext, apple := []string{""}, []string{""}
 	if !o.kindOnly {
-		if ext, err = call(engine.Extension); err != nil {
-			return Result{}, err
+		if ext, ok = call(engine.Extension); !ok {
+			return stopped()
 		}
-		if apple, err = call(engine.Apple); err != nil {
-			return Result{}, err
+		if apple, ok = call(engine.Apple); !ok {
+			return stopped()
 		}
 	}
-	charset, err := run(engine.Call{Flags: o.flags | engine.MimeEncoding, Limit: o.limit()})
-	if err != nil {
-		return Result{}, wrap(err)
+	charset, ok := form(o.flags | engine.MimeEncoding)
+	if !ok {
+		return stopped()
 	}
 	sep := "\n- "
 	r := Result{
@@ -308,9 +327,9 @@ func (o *options) detect(run func(engine.Call) (string, error), head func() ([]b
 	// libmagic adds the compression to the text of MAGIC_MIME only, not to
 	// the MIME type or the encoding alone (file_zmagic of compress.c).
 	if o.flags&(engine.Compress|engine.CompressTransp) == engine.Compress {
-		ct, err := run(engine.Call{Flags: o.flags | engine.Mime, Limit: o.limit()})
-		if err != nil {
-			return Result{}, wrap(err)
+		ct, ok := form(o.flags | engine.Mime)
+		if !ok {
+			return stopped()
 		}
 		if ct != r.ContentType() {
 			r.contentType = ct
@@ -330,6 +349,9 @@ func (o *options) detect(run func(engine.Call) (string, error), head func() ([]b
 		}
 	}
 	r.Matches[0].MIME, r.Matches[0].Extensions, r.Matches[0].Apple = r.MIME, r.Extensions, r.Apple
+	if first != nil {
+		return r, first
+	}
 	if o.extra != nil && !o.kindOnly {
 		if err := o.extra(&r, head); err != nil {
 			return Result{}, err

@@ -27,7 +27,9 @@ gofmt -l .
 `-race` needs cgo. Without a C compiler, run the tests with
 `CGO_ENABLED=0 go test ./...`. `gofmt -l .` prints nothing when every file is
 formatted. CI runs the build, `go vet` and the tests on Linux, macOS and
-Windows, and builds the package for the targets that have no runner. On
+Windows. For the targets that have no runner, such as linux/386 and
+linux/arm, it builds and vets the root module, `compress/xz` and
+`compress/zstd`. On
 linux/amd64, CI also fails on a file that is not formatted (D54), and runs
 golangci-lint with `.golangci.yml` (D56). Run `golangci-lint run ./...` before
 you push. A `nolint` comment gives its reason on the same line.

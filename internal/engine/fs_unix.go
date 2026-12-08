@@ -68,15 +68,32 @@ func rdev(fi FileInfo) string {
 	return fmt.Sprintf(" (%d/%d)", major, minor)
 }
 
-// devNumbers splits a device number as major and minor of the C library.
+// devNumbers splits a device number as major and minor of the C library
+// of the system: the macros of sys/sysmacros.h on Linux and Android, and of
+// sys/types.h, or sys/mkdev.h on illumos, elsewhere.
 func devNumbers(d uint64) (int64, int64) {
-	switch runtime.GOOS {
-	case "linux":
+	return splitDev(runtime.GOOS, d)
+}
+
+// splitDev is devNumbers on the system goos.
+func splitDev(goos string, d uint64) (int64, int64) {
+	switch goos {
+	case "linux", "android":
 		return int64((d>>8)&0xfff | (d>>32)&^0xfff), int64(d&0xff | (d>>12)&^0xff)
-	case "darwin":
+	case "darwin", "ios":
 		return int64(d >> 24 & 0xff), int64(d & 0xffffff)
 	case "freebsd":
 		return int64((d>>32)&0xffffff00 | (d>>8)&0xff), int64((d>>24)&0xff00 | d&0xffff00ff)
+	case "netbsd":
+		return int64(d & 0x000fff00 >> 8), int64(d&0xff | d&0xfff00000>>12)
+	case "openbsd":
+		return int64(d & 0x0000ff00 >> 8), int64(d&0xff | d&0xffff0000>>8)
+	case "dragonfly":
+		return int64(d >> 8 & 0xff), int64(d & 0xffff00ff)
+	case "illumos", "solaris":
+		return int64(d >> 32 & 0xffffffff), int64(d & 0xffffffff)
+	case "aix":
+		return int64(d & 0x3fffffff00000000 >> 32), int64(d & 0xffffffff)
 	}
 	return int64(d >> 8 & 0xff), int64(d & 0xff)
 }

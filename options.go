@@ -14,7 +14,9 @@ type Option func(*options) error
 type options struct {
 	flags engine.Flags
 	all   bool
-	bytes int
+	// bytes is the limit of WithLimit, when limitSet is true.
+	bytes    int
+	limitSet bool
 	// extra applies the rules of WithExtraRules, or is nil. A func, not a
 	// bool, so that a program that does not call WithExtraRules does not
 	// link the rules (D38).
@@ -28,10 +30,19 @@ type options struct {
 const limitDefault = 7 * 1024 * 1024
 
 func (o *options) limit() int {
-	if o.bytes == 0 {
+	if !o.limitSet {
 		return limitDefault
 	}
 	return o.bytes
+}
+
+// engineLimit returns the limit as the engine takes it, where 0 is the
+// default and a negative limit reads no bytes.
+func (o *options) engineLimit() int {
+	if o.limit() == 0 {
+		return -1
+	}
+	return o.limit()
 }
 
 // headSize returns how many bytes a rule of WithExtraRules reads at most.
@@ -86,7 +97,10 @@ func WithUncompressNoReport() Option {
 // WithErrors returns an error where libmagic reports one, as MAGIC_ERROR
 // does, instead of a description that names the fault. It is the option -E
 // of file. The error has the text of libmagic after the prefix "magic: ",
-// such as "magic: cannot stat `x' (No such file or directory)".
+// such as "magic: cannot stat `x' (No such file or directory)". libmagic
+// fails for each form on its own, so the call returns the Result with the
+// error: a form that failed is "", and the other forms are kept (D71). For
+// a broken link, the description fails and MIME is "inode/symlink".
 func WithErrors() Option {
 	return func(o *options) error {
 		o.flags |= engine.Error
@@ -94,17 +108,18 @@ func WithErrors() Option {
 	}
 }
 
-// errLimit is the error of a limit that is not positive.
-var errLimit = errors.New("magic: the limit must be positive")
+// errLimit is the error of a negative limit.
+var errLimit = errors.New("magic: the limit must not be negative")
 
 // WithLimit sets how many bytes are read and examined. The default is 7 MiB,
-// as in libmagic.
+// as in libmagic. With 0, no bytes are read, as with the option -P bytes=0
+// of file: content that is not empty is then "empty".
 func WithLimit(n int) Option {
 	return func(o *options) error {
-		if n <= 0 {
+		if n < 0 {
 			return fmt.Errorf("%w, not %d", errLimit, n)
 		}
-		o.bytes = n
+		o.bytes, o.limitSet = n, true
 		return nil
 	}
 }

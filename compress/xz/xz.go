@@ -120,11 +120,13 @@ func firstBlock(src []byte, limit int) ([]byte, bool) {
 	if dictProp > 40 {
 		return nil, false
 	}
-	dictCap := 0xffffffff
+	// The size of the dictionary is a uint32, so that the constant of 4 GiB
+	// fits on a system of 32 bits.
+	dictCap := uint32(0xffffffff)
 	if dictProp < 40 {
-		dictCap = (2 | int(dictProp&1)) << (dictProp/2 + 11)
+		dictCap = (2 | uint32(dictProp&1)) << (dictProp/2 + 11)
 	}
-	return firstChunk(src[p+size:], uint32(dictCap), limit)
+	return firstChunk(src[p+size:], dictCap, limit)
 }
 
 // firstChunk decodes the first LZMA2 chunk of a block, as far as the data

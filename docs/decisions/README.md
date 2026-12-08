@@ -89,5 +89,6 @@ D32 set the project up as a port of libmagic.
 | D66 | [The engine keeps the error text of libmagic](D066-the-engine-keeps-the-error-text-of-libmagic.md) | Decided |
 | D67 | [Rules beyond libmagic are the option WithExtraRules](D067-rules-beyond-libmagic-are-the-option-withextrarules.md) | Decided |
 | D68 | [The walker uses the decoders of compress](D068-the-walker-uses-the-decoders-of-compress.md) | Decided. Amends D60 |
-| D69 | [DetectFS reads a file system that the program gives](D069-detectfs-reads-a-file-system-that-the-program-gives.md) | Decided |
+| D69 | [DetectFS reads a file system that the program gives](D069-detectfs-reads-a-file-system-that-the-program-gives.md) | Decided. Amended by D71 |
 | D70 | [CI tests magic under TinyGo](D070-ci-tests-magic-under-tinygo.md) | Decided. Amends D12 |
+| D71 | [A Result keeps the forms that libmagic finds, and WithLimit takes 0](D071-a-result-keeps-the-forms-that-libmagic-finds-and-withlimit-takes-0.md) | Decided. Amends D69 |

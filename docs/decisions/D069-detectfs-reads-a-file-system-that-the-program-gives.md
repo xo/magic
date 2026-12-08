@@ -1,6 +1,6 @@
 # D69. DetectFS reads a file system that the program gives
 
-Status: Decided.
+Status: Decided. Amended by D71.
 
 On 2026-12-06 the maintainers decided four additions to the API, for v0.10.0.
 The project hail asked for them. hail runs the `file` command as an applet

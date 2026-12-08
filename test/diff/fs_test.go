@@ -73,6 +73,35 @@ func TestFSMatchesTheOracle(t *testing.T) {
 				diffs = append(diffs, fmt.Sprintf("%s, DetectFS %s: expected %q, got: %q", p, form.name, want.Text, form.got))
 			}
 		}
+		// With WithErrors, a form that libmagic fails is "", and the other
+		// forms are kept (D71).
+		r, rerr := magic.DetectFS(context.Background(), osFS{}, p, magic.WithErrors())
+		failed := false
+		for _, form := range []struct {
+			name  string
+			flags int
+			got   string
+		}{
+			{"description", oracle.None, r.Description},
+			{"mime-type", oracle.MimeType, r.MIME},
+			{"mime-encoding", oracle.MimeEncoding, r.Charset},
+		} {
+			want, err := askFile(o, p, form.flags|oracle.Error)
+			if err != nil {
+				t.Fatal(err)
+			}
+			asked++
+			exp := want.Text
+			if want.Err != "" {
+				exp, failed = "", true
+			}
+			if exp != form.got {
+				diffs = append(diffs, fmt.Sprintf("%s, DetectFS with WithErrors %s: expected %q, got: %q", p, form.name, exp, form.got))
+			}
+		}
+		if failed != (rerr != nil) {
+			diffs = append(diffs, fmt.Sprintf("%s, DetectFS with WithErrors: expected an error %t, got: %v", p, failed, rerr))
+		}
 	}
 	t.Logf("%d files, %d questions", len(paths), asked)
 	for _, d := range diffs {

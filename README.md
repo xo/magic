@@ -85,6 +85,17 @@ is an error that wraps the error of the `os` package:
 r, err := magic.DetectFile(ctx, "photo.jpg")
 ```
 
+`DetectFS` identifies a file in a file system that the program gives, and
+never calls the `os` package for the file (D69). The `magic.FS` interface has
+`Open`, `Stat`, `Lstat`, `ReadLink` and `Access`, which is what `file` asks
+of a file. For a file that cannot be found or opened, `DetectFS` returns no
+error. Its `Result` holds the text that `file` prints, such as "cannot open
+\`x' (No such file or directory)":
+
+```go
+r, err := magic.DetectFS(ctx, fsys, "photo.jpg")
+```
+
 `DetectReader` reads from an `io.Reader`, and `DetectReaderAt` reads from an
 `io.ReaderAt` of a known size. A rule can read from the end of a file, so
 `DetectReaderAt` gives the same answer as a file, and `DetectReader` does
@@ -103,10 +114,12 @@ The options change how a call detects:
 | --- | --- | --- |
 | `WithAll()` | keeps every match, one on each line of `Description`, and one in each entry of `Matches` | `MAGIC_CONTINUE` |
 | `WithDecompress()` | identifies what is inside compressed data | `MAGIC_COMPRESS` |
+| `WithUncompressNoReport()` | identifies what is inside compressed data, and does not name the compression | `MAGIC_COMPRESS_TRANSP` |
 | `WithLimit(n)` | reads and examines n bytes. The default is 7 MiB | `bytes_max` |
 | `WithRaw()` | keeps the characters that cannot be printed, which are octal escapes by default | `MAGIC_RAW` |
 | `WithFollowSymlinks()` | identifies the target of a link | `MAGIC_SYMLINK` |
 | `WithDevices()` | reads a device | `MAGIC_DEVICES` |
+| `WithErrors()` | returns an error where libmagic reports one, instead of a description of the fault | `MAGIC_ERROR` |
 | `WithoutCheck(c)` | turns off one built-in test, such as `CheckJSON` | `MAGIC_NO_CHECK_*` |
 | `WithExtraRules()` | adds the rules of magic that libmagic does not have | none |
 
@@ -251,6 +264,11 @@ A program that prints the MIME type of a file grows by about 980 KB with
 magic, stripped, on linux/amd64. Most of it is the compiled rules. The
 decoders add 45 KB for `zlib`, 74 KB for `bzip2`, 442 KB for `xz` and 594 KB
 for `zstd`.
+
+magic also builds with TinyGo 0.45, for Linux and for WebAssembly (wasip1,
+wasip2 and js), and CI runs its tests with TinyGo (D70). The package `walk`
+needs `os.Root`, which TinyGo does not have. The engine holds about 10 MB of
+rules in memory after its first call.
 
 ## How it is tested
 

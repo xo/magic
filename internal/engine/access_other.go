@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !unix || wasip2
 
 // Copyright (c) Christos Zoulas 2003.
 // All Rights Reserved.
@@ -30,13 +30,27 @@
 
 package engine
 
-import "os"
+import (
+	"io/fs"
+	"os"
+)
 
-// writable is access(2) with W_OK, as far as the mode tells it.
-func writable(path string) bool {
+// access is access(2) as far as the mode tells it. It denies X_OK, because
+// libmagic does not ask it on Windows.
+func access(path string, mode uint32) error {
+	if mode&AccessExecute != 0 {
+		return fs.ErrPermission
+	}
 	fi, err := os.Stat(path)
-	return err == nil && fi.Mode().Perm()&0o200 != 0
+	if err != nil {
+		return err
+	}
+	if mode&AccessWrite != 0 && fi.Mode().Perm()&0o200 == 0 {
+		return fs.ErrPermission
+	}
+	return nil
 }
 
-// executable is false, because libmagic does not ask X_OK on Windows.
-func executable(string) bool { return false }
+// openFlags are the flags of open(2) that file_or_fd adds to O_RDONLY. This
+// system has no FIFO that blocks an open.
+const openFlags = 0

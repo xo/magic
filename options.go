@@ -73,6 +73,27 @@ func WithDecompress() Option {
 	}
 }
 
+// WithUncompressNoReport identifies what is inside compressed data, as
+// WithDecompress does, and does not name the compression, as
+// MAGIC_COMPRESS_TRANSP does. It is the option -Z of file.
+func WithUncompressNoReport() Option {
+	return func(o *options) error {
+		o.flags |= engine.Compress | engine.CompressTransp
+		return nil
+	}
+}
+
+// WithErrors returns an error where libmagic reports one, as MAGIC_ERROR
+// does, instead of a description that names the fault. It is the option -E
+// of file. The error has the text of libmagic after the prefix "magic: ",
+// such as "magic: cannot stat `x' (No such file or directory)".
+func WithErrors() Option {
+	return func(o *options) error {
+		o.flags |= engine.Error
+		return nil
+	}
+}
+
 // errLimit is the error of a limit that is not positive.
 var errLimit = errors.New("magic: the limit must be positive")
 

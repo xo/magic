@@ -42,14 +42,14 @@ of `docs/PLAN.md`. Ask a maintainer.
 | If you are | Read |
 | --- | --- |
 | asking why something is the way it is | the index in `docs/decisions/README.md` |
-| changing the API in `magic.go` or `options.go` | D39, D40, D42, D46 and D47, then `docs/API.md` and Go conventions below |
+| changing the API in `magic.go`, `options.go` or `fsys.go` | D39, D40, D42, D46, D47 and D69, then `docs/API.md` and Go conventions below |
 | changing an expected value in a test | D11 and D48. The test module checks the value against the oracle |
 | changing a decoder of compressed data, or its dependency | D27, D28 and D45, then the package in `compress/`. For `palmdoc`, `huffcdic` and `lzx`, D61. For `lzfse` and `adc`, D63 |
 | changing `cfb`, the reader of Compound Files and property sets, or the reader of the engine in `internal/engine/cdf.go` | D62. The engine keeps its own reader, which copies libmagic |
 | changing `container`, which names the format inside a zip file, a Compound File or a Mobipocket book | D64, then D65 |
 | translating a file of libmagic | D29: the Go file opens with the notice of the C file, and names it |
 | tagging a release | D39, D47 and D57, then `CONTRIBUTING.md`, under Release. Tag only when a maintainer says so, and only after CI passes on the commit |
-| changing CI | D12, then `.github/workflows/test.yml` |
+| changing CI | D12 and D70, then `.github/workflows/test.yml` |
 | looking for work that is known and not done | `docs/BACKLOG.md` |
 | working on the port of libmagic | D22 to D48, then `docs/PLAN.md` and `docs/BACKLOG.md`, under The port |
 | following upstream, or adding to the ledger | `docs/UPSTREAM.md`, D25, D26 and D48. After `matched` moves, run `test/oracle/build.sh` and `go generate` in `internal/table` |
@@ -106,7 +106,7 @@ and `dbmeta`. List them with `ListAgents`, and send a message with
 
 | Path | What it holds |
 | --- | --- |
-| `magic.go`, `options.go` | the API: `Detect`, `DetectFile`, `DetectReader`, `DetectReaderAt`, `Result` and the options (D40, D42, D46) |
+| `magic.go`, `options.go`, `fsys.go` | the API: `Detect`, `DetectFile`, `DetectFS`, `DetectReader`, `DetectReaderAt`, `Result` and the options (D40, D42, D46, D69) |
 | `magic_test.go`, `example_test.go` | the tests and the examples of the API |
 | `skills_test.go`, `docs_test.go`, `ledger_test.go` | the tests of the agent setup, the documents and the ledger, in package `magic_test` |
 | `go.mod` | the root module. It has no `require` line |
@@ -198,6 +198,14 @@ golangci-lint run ./...
 ```
 
 A `nolint` comment gives its reason on the same line.
+
+CI also runs the tests with TinyGo 0.45 (D70). If TinyGo is installed, run
+them before you push a change of the engine or the API. `walk` needs
+`os.Root`, which TinyGo does not have:
+
+```bash
+tinygo test -stack-size=8MB . ./internal/... ./compress/... ./cfb ./container
+```
 
 `TestOracle` runs only when `file` 5.48 is on `PATH`, and compares MIME types
 with it. Otherwise it skips.

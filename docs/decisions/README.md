@@ -32,7 +32,7 @@ D32 set the project up as a port of libmagic.
 | D9 | [A handle is safe to share across goroutines](D009-a-handle-is-safe-to-share-across-goroutines.md) | Decided. Amends D6. Amended by D47 |
 | D10 | [A lookup can use other flags and leave the flags of the handle alone](D010-a-lookup-can-use-other-flags-and-leave-the-flags-of-the-handle-alone.md) | Decided. Amended by D47 |
 | D11 | [The tests expect what libmagic 5.48 reports, and file(1) is the reference](D011-the-tests-expect-what-libmagic-5-48-reports-and-file-1-is-the-reference.md) | Decided. Amended by D48 |
-| D12 | [CI builds and tests only on hosted runners](D012-ci-builds-and-tests-only-on-hosted-runners.md) | Decided. Amended by D16. Amended by D47. Amended by D53. Amended by D54. Amended by D56 |
+| D12 | [CI builds and tests only on hosted runners](D012-ci-builds-and-tests-only-on-hosted-runners.md) | Decided. Amended by D16. Amended by D47. Amended by D53. Amended by D54. Amended by D56. Amended by D70 |
 | D13 | [The script builds against the newest stable release of each dependency](D013-the-script-builds-against-the-newest-stable-release-of-each-dependency.md) | Decided. Amended by D47 |
 | D14 | [The module has no Go dependencies](D014-the-module-has-no-go-dependencies.md) | Decided. Amended by D28 |
 | D15 | [magic is set up for coding agents as every xo repository is](D015-magic-is-set-up-for-coding-agents-as-every-xo-repository-is.md) | Decided. Amended by D23 |
@@ -89,3 +89,5 @@ D32 set the project up as a port of libmagic.
 | D66 | [The engine keeps the error text of libmagic](D066-the-engine-keeps-the-error-text-of-libmagic.md) | Decided |
 | D67 | [Rules beyond libmagic are the option WithExtraRules](D067-rules-beyond-libmagic-are-the-option-withextrarules.md) | Decided |
 | D68 | [The walker uses the decoders of compress](D068-the-walker-uses-the-decoders-of-compress.md) | Decided. Amends D60 |
+| D69 | [DetectFS reads a file system that the program gives](D069-detectfs-reads-a-file-system-that-the-program-gives.md) | Decided |
+| D70 | [CI tests magic under TinyGo](D070-ci-tests-magic-under-tinygo.md) | Decided. Amends D12 |

@@ -59,7 +59,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"os"
 	"strings"
 	"syscall"
 )
@@ -82,9 +81,9 @@ func (e *Engine) FileContext(ctx context.Context, path string, c Call) (string, 
 	case 1:
 		return st.result(1)
 	}
-	f, err := os.Open(path)
+	f, err := st.fsys.Open(path)
 	if err != nil {
-		if fi, serr := os.Stat(path); serr == nil && !st.unreadable(path, fi) {
+		if fi, serr := st.fsys.Stat(path); serr == nil && !st.unreadable(path, fi) {
 			return st.result(-1)
 		}
 		return st.result(1)
@@ -94,6 +93,9 @@ func (e *Engine) FileContext(ctx context.Context, path string, c Call) (string, 
 	fi, err := f.Stat()
 	if err != nil {
 		return st.result(1)
+	}
+	if fi.Mode()&fs.ModeNamedPipe != 0 {
+		return st.pipe(f, path, fi)
 	}
 	size := int64(st.bytesMax)
 	if fi.Mode().IsRegular() {
@@ -106,42 +108,76 @@ func (e *Engine) FileContext(ctx context.Context, path string, c Call) (string, 
 		return st.result(-1)
 	}
 	data = data[:n]
-	info := &fileInfo{regular: fi.Mode().IsRegular(), size: fi.Size(), r: f}
-	if fi.Size() <= int64(n) {
+	info := &fileInfo{regular: fi.Mode().IsRegular(), size: fi.Size()}
+	// A file of the os package is an io.ReaderAt. A file of another FS
+	// that is not has no tail, as a file whose end cannot be read.
+	if ra, ok := f.(io.ReaderAt); ok {
+		info.r = ra
+	}
+	switch {
+	case fi.Size() <= int64(n):
 		info.tail = data
-	} else {
+	case info.r != nil:
 		tl := min(fi.Size(), int64(st.bytesMax))
 		info.tail = make([]byte, tl)
-		if _, err := f.ReadAt(info.tail, fi.Size()-tl); err != nil {
+		if _, err := info.r.ReadAt(info.tail, fi.Size()-tl); err != nil {
 			info.tail = nil
 		}
 	}
-	return st.result(st.buffer(&buffer{data: data, file: info, mode: statMode(fi)}, n))
+	return st.result(st.buffer(&buffer{data: data, file: info, mode: statMode(fi.Mode())}, n))
+}
+
+// pipeBuf is PIPE_BUF of Linux: file_or_fd stops reading a pipe after a
+// read that gives less.
+const pipeBuf = 4096
+
+// pipe is the part of file_or_fd that reads a FIFO. It reads until a read
+// gives less than PIPE_BUF. sread waits up to half a second for a pipe that
+// has no data, and a FIFO that has no writer reads as empty at once.
+func (st *state) pipe(f io.Reader, path string, fi fs.FileInfo) (string, error) {
+	data := make([]byte, st.bytesMax)
+	n := 0
+	for n < len(data) {
+		r, err := f.Read(data[n:])
+		n += r
+		if err != nil || r < pipeBuf {
+			break
+		}
+	}
+	if n == 0 {
+		// libmagic cannot read it, but it could stat it.
+		if !st.unreadable(path, FileInfo{Mode: fi.Mode(), Size: fi.Size()}) {
+			return st.result(-1)
+		}
+		return st.result(1)
+	}
+	data = data[:n]
+	info := &fileInfo{size: fi.Size()}
+	return st.result(st.buffer(&buffer{data: data, file: info, mode: statMode(fi.Mode())}, n))
 }
 
 // unreadable is unreadable_info: a file that libmagic can stat and not
 // open. With the flag Error, it is an error, and it returns false.
-func (st *state) unreadable(path string, fi fs.FileInfo) bool {
+func (st *state) unreadable(path string, fi FileInfo) bool {
 	if st.flags&Error != 0 {
 		st.errorf("Unreadable file")
 		return false
 	}
-	if writable(path) {
+	if st.fsys.Access(path, AccessWrite) == nil {
 		st.printf("writable, ")
 	}
-	if executable(path) {
+	if st.fsys.Access(path, AccessExecute) == nil {
 		st.printf("executable, ")
 	}
-	if fi.Mode().IsRegular() {
+	if fi.Mode.IsRegular() {
 		st.printf("regular file, ")
 	}
 	st.printf("no read permission")
 	return true
 }
 
-// statMode returns st_mode for fi.
-func statMode(fi fs.FileInfo) uint32 {
-	m := fi.Mode()
+// statMode returns st_mode for m.
+func statMode(m fs.FileMode) uint32 {
 	v := uint32(m.Perm())
 	if m&fs.ModeSetuid != 0 {
 		v |= 0o4000
@@ -184,12 +220,12 @@ func (st *state) fsmagic(fn string) int {
 		}
 		return ""
 	}
-	var fi fs.FileInfo
+	var fi FileInfo
 	var err error
 	if st.flags&Symlink == 0 {
-		fi, err = os.Lstat(fn)
+		fi, err = st.fsys.Lstat(fn)
 	} else {
-		fi, err = os.Stat(fn)
+		fi, err = st.fsys.Stat(fn)
 	}
 	if err != nil {
 		if st.flags&Error != 0 {
@@ -199,7 +235,7 @@ func (st *state) fsmagic(fn string) int {
 		st.printf("cannot open `%s' (%s)", fn, strerror(err))
 		return 0
 	}
-	m := fi.Mode()
+	m := fi.Mode
 	ret := 1
 	if mime == 0 && !silent {
 		// pr_flags of fsmagic.c prints the comma before each name.
@@ -242,7 +278,7 @@ func (st *state) fsmagic(fn string) int {
 		}
 		say("fifo", "fifo (named pipe)")
 	case m&fs.ModeSymlink != 0:
-		target, err := os.Readlink(fn)
+		target, err := st.fsys.ReadLink(fn)
 		if err != nil || target == "" {
 			if st.flags&Error != 0 {
 				st.errorf("unreadable symlink `%s' (%s)", fn, strerror(err))
@@ -251,8 +287,8 @@ func (st *state) fsmagic(fn string) int {
 			say("symlink", "unreadable symlink `"+fn+"' ("+strerror(err)+")")
 			break
 		}
-		if !linkTargetExists(fn, target) {
-			return st.badLink(target)
+		if err := st.linkTarget(fn, target); err != nil {
+			return st.badLink(target, err)
 		}
 		if st.flags&Symlink != 0 {
 			// libmagic follows the link with magic_file here, but it
@@ -263,13 +299,13 @@ func (st *state) fsmagic(fn string) int {
 	case m&fs.ModeSocket != 0:
 		say("socket", "socket")
 	case m.IsRegular():
-		if st.flags&Devices == 0 && fi.Size() == 0 {
+		if st.flags&Devices == 0 && fi.Size == 0 {
 			say("x-empty", "empty")
 			break
 		}
 		ret = 0
 	default:
-		st.errorf("invalid mode 0%o", statMode(fi))
+		st.errorf("invalid mode 0%o", statMode(m))
 		return -1
 	}
 	if !silent && mime == 0 && did > 0 && ret == 0 {
@@ -281,12 +317,13 @@ func (st *state) fsmagic(fn string) int {
 	return ret
 }
 
-// linkTargetExists is the check of fsmagic for a broken link: on Linux
-// libmagic stats the link itself, and elsewhere its target.
-func linkTargetExists(fn, target string) bool {
-	_, err := os.Stat(fn)
+// linkTarget is the check of fsmagic for a broken link: on Linux libmagic
+// stats the link itself, and elsewhere its target. It returns the error of
+// the stat, or nil when the target exists.
+func (st *state) linkTarget(fn, target string) error {
+	_, err := st.fsys.Stat(fn)
 	if err == nil || pathIsLinux {
-		return err == nil
+		return err
 	}
 	// libmagic puts a relative target after the folder of the link, up to
 	// its last '/'.
@@ -295,19 +332,20 @@ func linkTargetExists(fn, target string) bool {
 			target = fn[:i+1] + target
 		}
 	}
-	_, err = os.Stat(target)
-	return err == nil
+	_, err = st.fsys.Stat(target)
+	return err
 }
 
-// badLink is bad_link of fsmagic.c.
-func (st *state) badLink(target string) int {
+// badLink is bad_link of fsmagic.c. err is the error of the stat, which
+// file_error prints after the text.
+func (st *state) badLink(target string, err error) int {
 	mime := st.flags & Mime
 	switch {
 	case mime&MimeType != 0:
 		st.printf("inode/symlink")
 	case mime == 0:
 		if st.flags&Error != 0 {
-			st.errorf("broken symbolic link to %s", target)
+			st.errorf("broken symbolic link to %s (%s)", target, strerror(err))
 			return -1
 		}
 		st.printf("broken symbolic link to %s", target)
@@ -325,8 +363,14 @@ func strerror(err error) string {
 		s := errno.Error()
 		return strings.ToUpper(s[:1]) + s[1:]
 	}
-	if err == nil {
+	switch {
+	case err == nil:
 		return "Success"
+	case errors.Is(err, fs.ErrNotExist):
+		// The error of an FS that is not of the os package has no errno.
+		return "No such file or directory"
+	case errors.Is(err, fs.ErrPermission):
+		return "Permission denied"
 	}
 	return err.Error()
 }

@@ -32,6 +32,14 @@ linux/amd64, CI also fails on a file that is not formatted (D54), and runs
 golangci-lint with `.golangci.yml` (D56). Run `golangci-lint run ./...` before
 you push. A `nolint` comment gives its reason on the same line.
 
+CI also runs the tests with TinyGo 0.45 (D70). If TinyGo is installed, run
+them before you push a change of the engine or the API. `walk` needs
+`os.Root`, which TinyGo does not have:
+
+```bash
+tinygo test -stack-size=8MB . ./internal/... ./compress/... ./cfb ./container
+```
+
 If `file` 5.48 is on your `PATH`, `TestOracle` compares the MIME types of the
 package with it.
 Otherwise the test skips.
@@ -58,8 +66,9 @@ cd test && go test ./...
 ```
 
 The test module holds the gates of the port: `TestPortMatchesTheOracle`,
-`TestAPIMatchesTheOracle`, `TestPortPassesTheTestsOfFile` and `TestPortSize`
-(D38). `docs/PLAN.md` says what each one proves.
+`TestAPIMatchesTheOracle`, `TestFSMatchesTheOracle` (D69),
+`TestPortPassesTheTestsOfFile` and `TestPortSize` (D38). `docs/PLAN.md` says
+what each one proves, except `TestFSMatchesTheOracle`, which D69 describes.
 
 ## The rules
 

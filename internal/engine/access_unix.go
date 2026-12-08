@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix && !wasip2
 
 // Copyright (c) Christos Zoulas 2003.
 // All Rights Reserved.
@@ -32,7 +32,13 @@ package engine
 
 import "syscall"
 
-// writable and executable are access(2) with W_OK and X_OK, which
-// unreadable_info of libmagic asks.
-func writable(path string) bool   { return syscall.Access(path, 0x2) == nil }
-func executable(path string) bool { return syscall.Access(path, 0x1) == nil }
+// access is access(2), which unreadable_info of libmagic asks with W_OK and
+// X_OK. TinyGo has no syscall.Access on wasip2, which access_other.go
+// serves.
+func access(path string, mode uint32) error {
+	return syscall.Access(path, mode) //nolint:wrapcheck // strerror reads the error as the file system gives it
+}
+
+// openFlags are the flags of open(2) that file_or_fd adds to O_RDONLY.
+// O_NONBLOCK opens a FIFO that has no writer, which then reads as empty.
+const openFlags = syscall.O_NONBLOCK

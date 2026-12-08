@@ -52,14 +52,19 @@ var errnoText = map[syscall.Errno]string{
 	syscall.EIO:          "Input/output error",
 }
 
-// rdev returns the major and minor numbers of a device, as fsmagic prints
-// them.
-func rdev(fi fs.FileInfo) string {
+// rdevOf returns st_rdev of fi, or 0 when fi has no stat of the system.
+func rdevOf(fi fs.FileInfo) uint64 {
 	sys, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
-		return ""
+		return 0
 	}
-	major, minor := devNumbers(uint64(sys.Rdev)) //nolint:unconvert // Rdev is not a uint64 on every system
+	return uint64(sys.Rdev) //nolint:unconvert // Rdev is not a uint64 on every system
+}
+
+// rdev returns the major and minor numbers of a device, as fsmagic prints
+// them.
+func rdev(fi FileInfo) string {
+	major, minor := devNumbers(fi.Rdev)
 	return fmt.Sprintf(" (%d/%d)", major, minor)
 }
 

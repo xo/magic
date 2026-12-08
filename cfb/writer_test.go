@@ -160,7 +160,11 @@ func build(t testing.TB, shift uint, kids ...*node) *layout {
 		l.starts[path] = ents[i].start
 		return i
 	}
-	ents[0].child = children("", kids)
+	// children appends to ents, so its result is kept before the
+	// assignment. Go does not fix whether ents[0] is found before or after
+	// the call, and TinyGo finds it before, in the array that append left.
+	c := children("", kids)
+	ents[0].child = c
 	ents[0].start = alloc(mini)
 	ents[0].size = uint64(len(mini))
 	var mf []byte

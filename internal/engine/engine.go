@@ -150,6 +150,7 @@ type state struct {
 	flags    Flags
 	ctx      context.Context
 	bytesMax int
+	fsys     FS
 	out      []byte
 	err      error
 
@@ -281,6 +282,9 @@ type Call struct {
 	// Limit is how many bytes are read and examined, bytes_max of
 	// libmagic. 0 means 7 MiB.
 	Limit int
+	// FS is the file system that FileContext reads, or nil for the file
+	// system of the os package.
+	FS FS
 }
 
 // newState returns the state of one detection.
@@ -289,7 +293,11 @@ func (e *Engine) newState(ctx context.Context, c Call) *state {
 	if limit <= 0 {
 		limit = bytesMax
 	}
-	return &state{e: e, flags: c.Flags, ctx: ctx, bytesMax: limit}
+	fsys := c.FS
+	if fsys == nil {
+		fsys = osFS{}
+	}
+	return &state{e: e, flags: c.Flags, ctx: ctx, bytesMax: limit, fsys: fsys}
 }
 
 // BufferContext is Buffer with a context and a limit. The engine does not

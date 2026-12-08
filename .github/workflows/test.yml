@@ -109,3 +109,41 @@ jobs:
             echo "$t"
             GOOS=${t%/*} GOARCH=${t#*/} go build ./...
           done
+
+  # magic builds and passes its tests under TinyGo, for programs such as the
+  # applets of hail (D70). walk needs os.Root, which TinyGo does not have,
+  # so the job leaves it out.
+  tinygo:
+    name: test with TinyGo
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install TinyGo
+        run: |
+          curl -fsSL -o tinygo.deb \
+            https://github.com/tinygo-org/tinygo/releases/download/v0.45.0/tinygo_0.45.0_amd64.deb
+          sudo dpkg -i tinygo.deb
+          tinygo version
+
+      - name: Test
+        run: |
+          tinygo test -stack-size=8MB . ./internal/... ./compress/... ./cfb ./container
+          (cd compress/xz && tinygo test -stack-size=8MB ./...)
+          # klauspost/compress links assembly that TinyGo cannot read.
+          (cd compress/zstd && tinygo test -stack-size=8MB -tags noasm ./...)
+
+      # A .o of wasip2 is the module before wasm-tools makes it a component,
+      # which needs no wasm-tools.
+      - name: Build for WebAssembly
+        run: |
+          tinygo build -o /tmp/file-wasip1.wasm -target=wasip1 ./cmd/file
+          tinygo build -o /tmp/file-wasip2.o -target=wasip2 ./cmd/file
+          tinygo build -o /tmp/file-js.wasm -target=wasm ./cmd/file

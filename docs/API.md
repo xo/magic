@@ -287,3 +287,15 @@ reviews left open (D42):
 5. `Matches` is a slice, with one entry for each line that `WithAll` prints.
 
 No question of the API is open.
+
+## DetectFS (2026-12-06)
+
+The project hail asked for a way to identify a file without the os package,
+for its applet of `file`. D69 adds `DetectFS`, the interface `FS` and the
+struct `FileInfo`, and the options `WithErrors` and
+`WithUncompressNoReport`. For a file that cannot be opened, `DetectFS`
+returns the text of file in the `Result`, and `DetectFile` still returns an
+error. The gate `TestFSMatchesTheOracle` holds each kind of file to
+libmagic: a directory, a link, a broken link, a FIFO, a device, a file that
+cannot be read, an empty file and a path that does not exist. That is the
+table that OpenAI Pro asked for above.

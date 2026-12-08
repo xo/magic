@@ -86,6 +86,7 @@ func applyExtra(r *Result, head func() ([]byte, error)) error {
 		}
 		if x.mime != "" {
 			m.MIME = x.mime
+			r.contentType = ""
 		}
 		if x.ext != nil {
 			m.Extensions = slices.Clone(x.ext)

@@ -65,6 +65,11 @@ type Result struct {
 	// Matches holds every match when WithAll is set, the first one included.
 	// Without WithAll it holds the one match that the fields above describe.
 	Matches []Match
+
+	// contentType is the text of libmagic with MAGIC_MIME, when it is not
+	// MIME and Charset joined. With WithDecompress, libmagic adds the type
+	// of the compression to it.
+	contentType string
 }
 
 // Match is one match of the rules, or of a built-in test: one line that
@@ -80,9 +85,17 @@ type Match struct {
 }
 
 // ContentType returns MIME and Charset in the form of an HTTP header, such
-// as "image/gif; charset=binary".
+// as "image/gif; charset=binary". It is the text that file prints with its
+// option -i. For a file that DetectFS cannot open, MIME and Charset hold the
+// same text, and ContentType returns it once, as file does. With
+// WithDecompress, it also gives the type and the encoding of the compressed
+// data, as file prints them with -z -i, such as "text/plain; charset=us-ascii
+// compressed-encoding=application/gzip; charset=binary".
 func (r Result) ContentType() string {
-	if r.Charset == "" {
+	if r.contentType != "" {
+		return r.contentType
+	}
+	if r.Charset == "" || r.Charset == r.MIME {
 		return r.MIME
 	}
 	return r.MIME + "; charset=" + r.Charset
@@ -291,6 +304,17 @@ func (o *options) detect(run func(engine.Call) (string, error), head func() ([]b
 		Charset:     charset,
 		Extensions:  extensions(ext[0]),
 		Apple:       appleCode(apple[0]),
+	}
+	// libmagic adds the compression to the text of MAGIC_MIME only, not to
+	// the MIME type or the encoding alone (file_zmagic of compress.c).
+	if o.flags&(engine.Compress|engine.CompressTransp) == engine.Compress {
+		ct, err := run(engine.Call{Flags: o.flags | engine.Mime, Limit: o.limit()})
+		if err != nil {
+			return Result{}, wrap(err)
+		}
+		if ct != r.ContentType() {
+			r.contentType = ct
+		}
 	}
 	r.Matches = make([]Match, len(desc))
 	for i, d := range desc {

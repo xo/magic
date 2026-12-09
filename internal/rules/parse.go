@@ -34,6 +34,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"strings"
 )
 
 // Group is a rule: a line at level 0 and the lines that continue it, with
@@ -51,9 +52,9 @@ type Error struct {
 func (e *Error) Error() string { return fmt.Sprintf("%s, line %d: %s", e.File, e.Line, e.Msg) }
 
 // ParseFile reads the rules of one file, as load_1 of apprentice.c reads
-// them. name is the name that libmagic tucks after the empty description of
-// a line that has none, such as "magic/elf" for the file elf in the folder
-// that the build compiles.
+// them. name is the path of the file, such as "magic/elf" for the file elf
+// in the folder that the build compiles. libmagic tucks the part after its
+// last slash after the empty description of a line that has none.
 func ParseFile(name string, data []byte) ([]Group, error) {
 	p := parser{file: name}
 	var line []byte
@@ -380,8 +381,14 @@ func (p *parser) parse(line []byte) (again bool, err error) {
 	}
 	if e.Desc[0] == 0 {
 		// libmagic tucks the name of the file after an empty description,
-		// for debugging. It is part of the entry, and of its order.
-		copy(e.Desc[1:len(e.Desc)-1], p.file)
+		// for debugging. It is part of the entry, and of its order. Since
+		// file 42a5448a, the name has no folder, for a build that is
+		// reproducible.
+		base := p.file
+		if i := strings.LastIndexByte(base, '/'); i >= 0 {
+			base = base[i+1:]
+		}
+		copy(e.Desc[1:len(e.Desc)-1], base)
 	}
 	if err := checkFormat(e); err != nil {
 		return false, p.fail("%v", err)

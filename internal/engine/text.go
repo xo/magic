@@ -271,23 +271,29 @@ func looksUCS16(bf []byte, ubuf *[]rune) int {
 		if uc == 0xfffe || uc == 0xffff || uc >= 0xfdd0 && uc <= 0xfdef {
 			return 0
 		}
-		if hi != 0 {
+		switch {
+		case hi != 0:
 			if uc < 0xdc00 || uc > 0xdfff {
 				return 0
 			}
 			uc = 0x10000 + 0x400*(hi-1) + (uc - 0xdc00)
 			hi = 0
+		case uc >= 0xd800 && uc <= 0xdbff:
+			// Only the code point of a whole pair goes in ubuf (file
+			// 43504829).
+			hi = uc - 0xd800 + 1
+			continue
+		case uc >= 0xdc00 && uc <= 0xdfff:
+			return 0
 		}
 		if notText(uc) {
 			return 0
 		}
 		*ubuf = append(*ubuf, rune(uc))
-		if uc >= 0xd800 && uc <= 0xdbff {
-			hi = uc - 0xd800 + 1
-		}
-		if uc >= 0xdc00 && uc <= 0xdfff {
-			return 0
-		}
+	}
+	if hi != 0 {
+		// The last pair is cut.
+		return 0
 	}
 	return 1 + bigend
 }
@@ -314,7 +320,7 @@ func looksUCS32(bf []byte, ubuf *[]rune) int {
 			u = uint32(bf[i]) | uint32(bf[i+1])<<8 | uint32(bf[i+2])<<16 | uint32(bf[i+3])<<24
 		}
 		*ubuf = append(*ubuf, rune(u))
-		if u == 0xfffe || notText(u) {
+		if u == 0xfffe || u >= 0xd800 && u <= 0xdfff || notText(u) {
 			return 0
 		}
 	}

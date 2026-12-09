@@ -684,7 +684,9 @@ func (ef *elfFile) osNote(nbuf []byte, typ, namesz, descsz uint32, noff, doff in
 			return -1
 		}
 		d := ef.u32(nbuf[doff:])
-		if ef.printf(" %d.%d.%d", cint(uint64(d/100000)), cint(uint64(d/10000%10)), cint(uint64(d%10000))) == -1 {
+		// __DragonFly_version is major*100000 + minor*100 + revision
+		// (file 0eec8fb0).
+		if ef.printf(" %d.%d.%d", cint(uint64(d/100000)), cint(uint64(d/100%100)), cint(uint64(d%100))) == -1 {
 			return -1
 		}
 		return 1

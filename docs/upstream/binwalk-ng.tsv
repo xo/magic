@@ -539,3 +539,5 @@ cab270a4e76253bb871be5f1f1871b816ae92bea	2026-11-20	ported	fd5511c	Stop DTB extr
 282a23878e0e6f23be93c3eae20dcc6b5771eac4	2026-11-20	not-applicable		Merge pull request #172 from kenshaw/fix-dtb-extract-loop. Not applicable: a merge, whose changes are in the commits that it merges
 9c08f70e094421b79f640c999e7712bba72cc40c	2026-11-20	not-applicable		Merge pull request #173 from binwalk-ng/update-deps. Not applicable: a merge, whose changes are in the commits that it merges
 d41a0a2c432143eb9da6b8aa07aef0a7781643fd	2026-11-20	not-applicable		Merge pull request #170 from bat-serjo/main. Not applicable: a merge, whose changes are in the commits that it merges
+12e77faafdac1c87647b66f47fcf95af3f9e72a2	2026-12-04	not-applicable		Update deps. It changes Cargo.toml, Cargo.lock, rust-toolchain.toml, src/. Not applicable: new versions of crates and of Rust, and a form of all_checksums_valid in eva.rs that gives the same result
+93eb755f8a514e4c9ce1b3be2a26a49fe154dc2f	2026-12-04	not-applicable		Merge pull request #183 from binwalk-ng/update-deps. Not applicable: a merge, whose changes are in the commits that it merges

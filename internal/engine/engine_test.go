@@ -146,6 +146,36 @@ func TestEncoding(t *testing.T) {
 	}
 }
 
+// TestLooksUCS copies file 43504829: only the code point of a whole
+// surrogate pair goes in the buffer, a cut pair is not UTF-16, and UTF-32
+// refuses a surrogate.
+func TestLooksUCS(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		in    string
+		ucs   func([]byte, *[]rune) int
+		want  int
+		runes string
+	}{
+		{"\xff\xfeA\x00\x3d\xd8\x00\xdeB\x00", looksUCS16, 1, "A\U0001F600B"},
+		{"\xfe\xff\x00A\xd8\x3d\xde\x00\x00B", looksUCS16, 2, "A\U0001F600B"},
+		{"\xff\xfeA\x00\x3d\xd8", looksUCS16, 0, ""},
+		{"\xff\xfeA\x00\x00\xde", looksUCS16, 0, ""},
+		{"\xff\xfe\x00\x00A\x00\x00\x00\x3d\xd8\x00\x00", looksUCS32, 0, ""},
+		{"\xff\xfe\x00\x00A\x00\x00\x00\x00\xf6\x01\x00", looksUCS32, 1, "A\U0001F600"},
+	} {
+		var buf []rune
+		got := test.ucs([]byte(test.in), &buf)
+		if got != test.want {
+			t.Errorf("%q: expected %d, got: %d", test.in, test.want, got)
+			continue
+		}
+		if got != 0 && string(buf) != test.runes {
+			t.Errorf("%q: expected %q, got: %q", test.in, test.runes, string(buf))
+		}
+	}
+}
+
 func TestJSON(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

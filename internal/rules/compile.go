@@ -90,8 +90,9 @@ func Compile(files []File) (*Database, error) {
 
 // sortGroups is the qsort of apprentice_load with apprentice_sort: by
 // strength, higher first, then by the bytes of the line at level 0 with its
-// line number cleared, higher first. The glibc qsort keeps the order of
-// equal rules, and so does a stable sort.
+// line number cleared, higher first, then by the line number, lower first
+// (file 86483e44). The glibc qsort keeps the order of rules that are equal
+// in all three, and so does a stable sort.
 func sortGroups(gs []Group) {
 	type key struct {
 		strength int
@@ -111,7 +112,12 @@ func sortGroups(gs []Group) {
 			}
 			return 1
 		}
-		return -bytes.Compare(ka.bytes[:], kb.bytes[:])
+		if c := -bytes.Compare(ka.bytes[:], kb.bytes[:]); c != 0 {
+			return c
+		}
+		// apprentice_sort returns the difference of the line numbers, a
+		// uint32_t, as an int.
+		return int(int32(a[0].Lineno - b[0].Lineno))
 	})
 }
 

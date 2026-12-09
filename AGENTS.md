@@ -42,7 +42,7 @@ of `docs/PLAN.md`. Ask a maintainer.
 | If you are | Read |
 | --- | --- |
 | asking why something is the way it is | the index in `docs/decisions/README.md` |
-| changing the API in `magic.go`, `options.go` or `fsys.go` | D39, D40, D42, D46, D47 and D69, then `docs/API.md` and Go conventions below |
+| changing the API in `magic.go`, `options.go`, `fsys.go` or `detecterror.go` | D39, D40, D42, D46, D47, D69, D71 and D72, then `docs/API.md` and Go conventions below |
 | changing an expected value in a test | D11 and D48. The test module checks the value against the oracle |
 | changing a decoder of compressed data, or its dependency | D27, D28 and D45, then the package in `compress/`. For `palmdoc`, `huffcdic` and `lzx`, D61. For `lzfse` and `adc`, D63 |
 | changing `cfb`, the reader of Compound Files and property sets, or the reader of the engine in `internal/engine/cdf.go` | D62. The engine keeps its own reader, which copies libmagic |
@@ -106,7 +106,7 @@ and `dbmeta`. List them with `ListAgents`, and send a message with
 
 | Path | What it holds |
 | --- | --- |
-| `magic.go`, `options.go`, `fsys.go` | the API: `Detect`, `DetectFile`, `DetectFS`, `DetectReader`, `DetectReaderAt`, `Result` and the options (D40, D42, D46, D69) |
+| `magic.go`, `options.go`, `fsys.go`, `detecterror.go` | the API: `Detect`, `DetectFile`, `DetectFS`, `DetectReader`, `DetectReaderAt`, `Result`, the options and `DetectError` (D40, D42, D46, D69, D72) |
 | `magic_test.go`, `example_test.go` | the tests and the examples of the API |
 | `skills_test.go`, `docs_test.go`, `ledger_test.go` | the tests of the agent setup, the documents and the ledger, in package `magic_test` |
 | `go.mod` | the root module. It has no `require` line |
@@ -137,7 +137,7 @@ and `dbmeta`. List them with `ListAgents`, and send a message with
 | `test/.oracle/`, `test/.binwalk/` | what `test/oracle/build.sh` and `test/oracle/build-binwalk.sh` build. git ignores them |
 | `test/corpus/testdata/walk/` | the samples of the formats of the walker, made for this repository |
 | `test/corpus/testdata/` | compressed files and Office documents that the corpus adds to the files of file and of `testdata/` |
-| `test/size/` | `TestPortSize`, which measures the bytes that the port adds to a program (D38) |
+| `test/size/` | `TestPortSize`, which measures the bytes that the port adds to a program (D38, D73) |
 
 `.gitignore` still ignores `src/`, `.build/`, `.native/`, `.toolchains/` and
 `.zig-cache/`, the folders of the build script that D47 removed. A checkout

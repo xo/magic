@@ -98,9 +98,10 @@ func WithUncompressNoReport() Option {
 // does, instead of a description that names the fault. It is the option -E
 // of file. The error has the text of libmagic after the prefix "magic: ",
 // such as "magic: cannot stat `x' (No such file or directory)". libmagic
-// fails for each form on its own, so the call returns the Result with the
-// error: a form that failed is "", and the other forms are kept (D71). For
-// a broken link, the description fails and MIME is "inode/symlink".
+// fails for each form on its own, so the call returns the Result with a
+// *DetectError: a form that failed is "", and the other forms are kept
+// (D71). DetectError.Failed names the forms that failed (D72). For a broken
+// link, the description fails and MIME is "inode/symlink".
 func WithErrors() Option {
 	return func(o *options) error {
 		o.flags |= engine.Error

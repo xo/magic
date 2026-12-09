@@ -58,7 +58,7 @@ D32 set the project up as a port of libmagic.
 | D35 | [The rules are compiled into tables when the package is built](D035-the-rules-are-compiled-into-tables-when-the-package-is-built.md) | Decided. Amends D27 |
 | D36 | [magic runs no outside program](D036-magic-runs-no-outside-program.md) | Decided. Amends D27 |
 | D37 | [The tests of file measure the port, and the last gap is judged later](D037-the-tests-of-file-measure-the-port-and-the-last-gap-is-judged-later.md) | Decided |
-| D38 | [The port adds no more to a program than the cgo package](D038-the-port-adds-no-more-to-a-program-than-the-cgo-package.md) | Decided. Amends D21. Amended by D45 |
+| D38 | [The port adds no more to a program than the cgo package](D038-the-port-adds-no-more-to-a-program-than-the-cgo-package.md) | Decided. Amends D21. Amended by D45. Amended by D73 |
 | D39 | [The switch to the port is a minor version, and breaks what it needs to](D039-the-switch-to-the-port-is-a-minor-version-and-breaks-what-it-needs-to.md) | Decided. Amends D5 |
 | D40 | [The API is new, and `magic.Detect` is its entry](D040-the-api-is-new-and-magic-detect-is-its-entry.md) | Decided. Amended by D42 |
 | D41 | [The module requires Go 1.27](D041-the-module-requires-go-1-27.md) | Decided. Amends D18 |
@@ -91,4 +91,6 @@ D32 set the project up as a port of libmagic.
 | D68 | [The walker uses the decoders of compress](D068-the-walker-uses-the-decoders-of-compress.md) | Decided. Amends D60 |
 | D69 | [DetectFS reads a file system that the program gives](D069-detectfs-reads-a-file-system-that-the-program-gives.md) | Decided. Amended by D71 |
 | D70 | [CI tests magic under TinyGo](D070-ci-tests-magic-under-tinygo.md) | Decided. Amends D12 |
-| D71 | [A Result keeps the forms that libmagic finds, and WithLimit takes 0](D071-a-result-keeps-the-forms-that-libmagic-finds-and-withlimit-takes-0.md) | Decided. Amends D69 |
+| D71 | [A Result keeps the forms that libmagic finds, and WithLimit takes 0](D071-a-result-keeps-the-forms-that-libmagic-finds-and-withlimit-takes-0.md) | Decided. Amends D69. Amended by D72 |
+| D72 | [A DetectError names the forms that failed](D072-a-detecterror-names-the-forms-that-failed.md) | Decided. Amends D71 |
+| D73 | [The port may add one page more than the cgo package](D073-the-port-may-add-one-page-more-than-the-cgo-package.md) | Decided. Amends D38 |

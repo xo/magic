@@ -119,7 +119,7 @@ The options change how a call detects:
 | `WithRaw()` | keeps the characters that cannot be printed, which are octal escapes by default | `MAGIC_RAW` |
 | `WithFollowSymlinks()` | identifies the target of a link | `MAGIC_SYMLINK` |
 | `WithDevices()` | reads a device | `MAGIC_DEVICES` |
-| `WithErrors()` | returns an error where libmagic reports one, instead of a description of the fault. The Result keeps the other forms | `MAGIC_ERROR` |
+| `WithErrors()` | returns an error where libmagic reports one, instead of a description of the fault. The Result keeps the other forms, and a `*DetectError` names the forms that failed | `MAGIC_ERROR` |
 | `WithoutCheck(c)` | turns off one built-in test, such as `CheckJSON` | `MAGIC_NO_CHECK_*` |
 | `WithExtraRules()` | adds the rules of magic that libmagic does not have | none |
 
@@ -260,7 +260,7 @@ The formats build only where an `int` has 64 bits, as binwalk does.
 
 ## Size
 
-A program that prints the MIME type of a file grows by about 980 KB with
+A program that prints the MIME type of a file grows by about 1 MB with
 magic, stripped, on linux/amd64. Most of it is the compiled rules. The
 decoders add 45 KB for `zlib`, 74 KB for `bzip2`, 442 KB for `xz` and 594 KB
 for `zstd`.

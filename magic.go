@@ -263,77 +263,68 @@ func wrap(err error) error {
 // change the result, and read the start of the content with head (D67).
 //
 // A form that fails is "", and the other forms are still found, as each
-// call of libmagic fails on its own. detect returns the Result with the
-// first error. It stops at once when the context is done.
+// call of libmagic fails on its own. detect returns the Result with a
+// DetectError, which names each form that failed (D72). It stops at once
+// when the context is done.
 func (o *options) detect(run func(engine.Call) (string, error), head func() ([]byte, error)) (Result, error) {
-	var first error
-	// form runs the engine with f, and reports whether detect goes on.
-	form := func(f engine.Flags) (string, bool) {
-		out, err := run(engine.Call{Flags: f, Limit: o.engineLimit()})
-		if err == nil {
-			return out, true
-		}
-		err = wrap(err)
-		if errors.Is(err, ErrStopped) {
-			first = err
-			return "", false
-		}
-		if first == nil {
-			first = err
-		}
-		return "", true
+	// The flags of each form, in the order of the constants of Form. The
+	// forms of the matches take MAGIC_CONTINUE with WithAll.
+	flags := []engine.Flags{
+		FormDescription: engine.None,
+		FormMIME:        engine.MimeType,
+		FormCharset:     engine.MimeEncoding,
+		FormExtensions:  engine.Extension,
+		FormApple:       engine.Apple,
+		FormContentType: engine.Mime,
 	}
-	call := func(f engine.Flags) ([]string, bool) {
+	outs := make([][]string, len(flags))
+	failed := &DetectError{}
+	for k, f := range flags {
+		outs[k] = []string{""}
+		switch Form(k) {
+		case FormExtensions, FormApple:
+			if o.kindOnly {
+				continue
+			}
+		case FormContentType:
+			// libmagic adds the compression to the text of MAGIC_MIME
+			// only, not to the MIME type or the encoding alone
+			// (file_zmagic of compress.c).
+			if o.flags&(engine.Compress|engine.CompressTransp) != engine.Compress {
+				continue
+			}
+		}
 		f |= o.flags
-		if o.all {
+		all := o.all && Form(k) != FormCharset && Form(k) != FormContentType
+		if all {
 			f |= engine.Continue
 		}
-		out, ok := form(f)
-		if !o.all || out == "" {
-			return []string{out}, ok
+		out, err := run(engine.Call{Flags: f, Limit: o.engineLimit()})
+		if err != nil {
+			err = wrap(err)
+			if errors.Is(err, ErrStopped) {
+				return Result{}, err
+			}
+			failed.Forms = append(failed.Forms, Form(k))
+			failed.Errs = append(failed.Errs, err)
+			continue
 		}
-		return o.split(out), ok
-	}
-	stopped := func() (Result, error) { return Result{}, first }
-	desc, ok := call(engine.None)
-	if !ok {
-		return stopped()
-	}
-	mime, ok := call(engine.MimeType)
-	if !ok {
-		return stopped()
-	}
-	ext, apple := []string{""}, []string{""}
-	if !o.kindOnly {
-		if ext, ok = call(engine.Extension); !ok {
-			return stopped()
-		}
-		if apple, ok = call(engine.Apple); !ok {
-			return stopped()
+		if all && out != "" {
+			outs[k] = o.split(out)
+		} else {
+			outs[k][0] = out
 		}
 	}
-	charset, ok := form(o.flags | engine.MimeEncoding)
-	if !ok {
-		return stopped()
-	}
-	sep := "\n- "
+	desc, mime, ext, apple := outs[FormDescription], outs[FormMIME], outs[FormExtensions], outs[FormApple]
 	r := Result{
-		Description: strings.Join(desc, sep),
+		Description: strings.Join(desc, "\n- "),
 		MIME:        mime[0],
-		Charset:     charset,
+		Charset:     outs[FormCharset][0],
 		Extensions:  extensions(ext[0]),
 		Apple:       appleCode(apple[0]),
 	}
-	// libmagic adds the compression to the text of MAGIC_MIME only, not to
-	// the MIME type or the encoding alone (file_zmagic of compress.c).
-	if o.flags&(engine.Compress|engine.CompressTransp) == engine.Compress {
-		ct, ok := form(o.flags | engine.Mime)
-		if !ok {
-			return stopped()
-		}
-		if ct != r.ContentType() {
-			r.contentType = ct
-		}
+	if ct := outs[FormContentType][0]; ct != "" && ct != r.ContentType() {
+		r.contentType = ct
 	}
 	r.Matches = make([]Match, len(desc))
 	for i, d := range desc {
@@ -349,8 +340,8 @@ func (o *options) detect(run func(engine.Call) (string, error), head func() ([]b
 		}
 	}
 	r.Matches[0].MIME, r.Matches[0].Extensions, r.Matches[0].Apple = r.MIME, r.Extensions, r.Apple
-	if first != nil {
-		return r, first
+	if len(failed.Errs) > 0 {
+		return r, failed
 	}
 	if o.extra != nil && !o.kindOnly {
 		if err := o.extra(&r, head); err != nil {

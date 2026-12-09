@@ -1,6 +1,6 @@
 # D71. A Result keeps the forms that libmagic finds, and WithLimit takes 0
 
-Status: Decided. Amends D69.
+Status: Decided. Amends D69. Amended by D72.
 
 On 2026-12-09 the maintainers decided two changes for v0.10.1. hail asked
 for both after it moved its applet `file` to `DetectFS` (D69).

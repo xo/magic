@@ -212,6 +212,29 @@ func TestDetectFSErrors(t *testing.T) {
 			t.Errorf("%s: expected %q, got: %q", test.name, test.mime, r.MIME)
 		}
 	}
+	// The Charset of a broken link is "" with no error, which is the NULL of
+	// libmagic, and only its description failed (D72).
+	r, err := DetectFS(context.Background(), fsys, "broken", WithErrors())
+	var de *DetectError
+	if !errors.As(err, &de) {
+		t.Fatalf("expected a *DetectError, got: %v", err)
+	}
+	for _, test := range []struct {
+		form Form
+		exp  bool
+	}{
+		{FormDescription, true},
+		{FormMIME, false},
+		{FormCharset, false},
+		{FormContentType, false},
+	} {
+		if got := de.Failed(test.form); got != test.exp {
+			t.Errorf("%d: expected %t, got: %t", test.form, test.exp, got)
+		}
+	}
+	if r.Charset != "" {
+		t.Errorf("expected %q, got: %q", "", r.Charset)
+	}
 	if _, err := DetectFS(context.Background(), nil, "a.gif"); !errors.Is(err, errNoFS) {
 		t.Errorf("expected %v, got: %v", errNoFS, err)
 	}

@@ -2,6 +2,7 @@ package diff
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -73,34 +74,38 @@ func TestFSMatchesTheOracle(t *testing.T) {
 				diffs = append(diffs, fmt.Sprintf("%s, DetectFS %s: expected %q, got: %q", p, form.name, want.Text, form.got))
 			}
 		}
-		// With WithErrors, a form that libmagic fails is "", and the other
-		// forms are kept (D71).
+		// With WithErrors, a form that libmagic fails is "", the other forms
+		// are kept, and the DetectError names each form that failed (D71,
+		// D72).
 		r, rerr := magic.DetectFS(context.Background(), osFS{}, p, magic.WithErrors())
-		failed := false
+		var de *magic.DetectError
+		if rerr != nil && !errors.As(rerr, &de) {
+			t.Fatalf("%s: expected a *magic.DetectError, got: %v", p, rerr)
+		}
 		for _, form := range []struct {
-			name  string
+			form  magic.Form
 			flags int
 			got   string
 		}{
-			{"description", oracle.None, r.Description},
-			{"mime-type", oracle.MimeType, r.MIME},
-			{"mime-encoding", oracle.MimeEncoding, r.Charset},
+			{magic.FormDescription, oracle.None, r.Description},
+			{magic.FormMIME, oracle.MimeType, r.MIME},
+			{magic.FormCharset, oracle.MimeEncoding, r.Charset},
 		} {
 			want, err := askFile(o, p, form.flags|oracle.Error)
 			if err != nil {
 				t.Fatal(err)
 			}
 			asked++
-			exp := want.Text
-			if want.Err != "" {
-				exp, failed = "", true
+			exp, fails := want.Text, want.Err != ""
+			if fails {
+				exp = ""
 			}
 			if exp != form.got {
-				diffs = append(diffs, fmt.Sprintf("%s, DetectFS with WithErrors %s: expected %q, got: %q", p, form.name, exp, form.got))
+				diffs = append(diffs, fmt.Sprintf("%s, DetectFS with WithErrors form %d: expected %q, got: %q", p, form.form, exp, form.got))
 			}
-		}
-		if failed != (rerr != nil) {
-			diffs = append(diffs, fmt.Sprintf("%s, DetectFS with WithErrors: expected an error %t, got: %v", p, failed, rerr))
+			if got := de != nil && de.Failed(form.form); got != fails {
+				diffs = append(diffs, fmt.Sprintf("%s, DetectFS with WithErrors form %d: expected a failure %t, got: %t", p, form.form, fails, got))
+			}
 		}
 	}
 	t.Logf("%d files, %d questions", len(paths), asked)

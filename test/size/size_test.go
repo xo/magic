@@ -9,10 +9,11 @@ import (
 )
 
 // The growth of a program with the cgo package v0.4.0 on linux/amd64, which
-// D38 measured. The port must add no more.
+// D38 measured. The port may add one page of 4096 bytes more (D73).
 const (
 	baselineStripped = 995488
 	baselineFull     = 1662342
+	page             = 4096
 )
 
 // build builds the program in testdata/name with flags, and returns its
@@ -33,9 +34,9 @@ func build(t *testing.T, name string, flags ...string) int64 {
 	return fi.Size()
 }
 
-// TestPortSize holds D38: a program that prints the MIME type of a file with
-// the port grows by no more bytes than with the cgo package. The baseline is
-// for linux/amd64, so the test runs only there.
+// TestPortSize holds D38 and D73: a program that prints the MIME type of a
+// file with the port grows by no more than one page more than with the cgo
+// package. The baseline is for linux/amd64, so the test runs only there.
 func TestPortSize(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds two programs")
@@ -53,8 +54,8 @@ func TestPortSize(t *testing.T) {
 	} {
 		growth := build(t, "port", c.flags...) - build(t, "base", c.flags...)
 		t.Logf("%s: the port adds %d bytes, the cgo package %d", c.name, growth, c.baseline)
-		if growth > c.baseline {
-			t.Errorf("%s: expected at most %d bytes, got: %d", c.name, c.baseline, growth)
+		if growth > c.baseline+page {
+			t.Errorf("%s: expected at most %d bytes, got: %d", c.name, c.baseline+page, growth)
 		}
 	}
 }

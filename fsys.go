@@ -67,8 +67,8 @@ var errNoFS = errors.New("magic: the file system is nil")
 // as "cannot open `x' (No such file or directory)", in Description, MIME and
 // Charset, as libmagic gives it for each. With WithErrors, it returns the
 // error of libmagic instead, such as "cannot stat `x' (No such file or
-// directory)", after the prefix "magic: ", with a Result that keeps the
-// forms that did not fail (D71).
+// directory)", after the prefix "magic: ", as a *DetectError with a Result
+// that keeps the forms that did not fail (D71, D72).
 func DetectFS(ctx context.Context, fsys FS, name string, opts ...Option) (Result, error) {
 	if fsys == nil {
 		return Result{}, errNoFS

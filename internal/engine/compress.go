@@ -217,15 +217,17 @@ func decoder(i int) (string, compress.Decoder, bool) {
 // uncompress is uncompressbuf: the data decompressed with row i, at most
 // the limit of bytes, or the text of an error.
 func (st *state) uncompress(i int, old []byte) (int, []byte) {
+	// A library decodes whether or not NoCompressFork is set. The flag stops
+	// only the programs, since file 8b0870fd.
 	if _, d, ok := decoder(i); ok {
-		if st.flags&NoCompressFork != 0 {
-			return errData, []byte("Fork is required to uncompress, but disabled")
-		}
 		out, err := d(old, st.bytesMax)
 		if err != nil {
 			return errData, []byte(err.Error())
 		}
 		return okData, out
+	}
+	if st.flags&NoCompressFork != 0 {
+		return errData, []byte("Fork is required to uncompress, but disabled")
 	}
 	// libmagic would run a program here. The port runs none (D36), and
 	// answers as libmagic does when posix_spawnp finds no program.

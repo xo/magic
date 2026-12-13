@@ -639,6 +639,11 @@ func simhParse(b []byte) bool {
 			}
 			continue
 		}
+		// The length comes from the file, so it is checked before the
+		// position moves, as file 25e99579 does.
+		if uint64(len(b)-p) < uint64(n) {
+			break
+		}
 		p += int(n)
 		if len(b)-p < 4 {
 			break

@@ -146,13 +146,17 @@ func (p *parser) apple(s []byte) error {
 }
 
 func (p *parser) ext(s []byte) error {
-	return p.extra(s, p.last().Ext[:], "EXTENSION", ",!+-/@?_$&~.", false)
+	return p.extra(s, p.last().Ext[:], "EXTENSION", ",!+-/@?_$&~.", true)
 }
 
 // extra is parse_extra of apprentice.c. It copies the good characters of s
-// into buf, which is a field of the entry.
+// into buf, which is a field of the entry. A field that ends with a NUL keeps
+// room for it, so it holds at most len(buf)-1 characters (file 6a3a6107).
 func (p *parser) extra(s, buf []byte, name, extra string, nul bool) error {
 	e := p.last()
+	if len(buf) == 0 {
+		return p.fail("no room for a %s type", name)
+	}
 	if buf[0] != 0 {
 		return p.fail("the current entry already has a %s type", name)
 	}
@@ -166,17 +170,17 @@ func (p *parser) extra(s, buf []byte, name, extra string, nul bool) error {
 	good := func(c byte) bool {
 		return c < 0x80 && isAlnum(c) || c != 0 && bytes.IndexByte([]byte(extra), c) >= 0
 	}
+	n := len(buf)
+	if nul {
+		n--
+	}
 	i := 0
-	for at(s, l) != 0 && i < len(buf) && good(at(s, l)) {
+	for at(s, l) != 0 && i < n && good(at(s, l)) {
 		buf[i] = s[l]
 		i++
 		l++
 	}
-	if i == len(buf) && at(s, l) != 0 {
-		if nul {
-			buf[len(buf)-1] = 0
-		}
-	} else if nul {
+	if nul {
 		buf[i] = 0
 	}
 	if i == 0 {

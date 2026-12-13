@@ -54,10 +54,10 @@ type response struct {
 
 // libmagic decompresses gzip, zlib, bzip2, xz and zstd with the libraries
 // that it links, and runs an outside program for the other formats. The port
-// runs none (D36). MAGIC_NO_COMPRESS_FORK does not stop the programs in file
-// 5.48: it stops the libraries. So the oracle lets libmagic fork, and runs it
-// with a PATH of one empty folder, where it finds no program. Each program
-// then fails in the same way, as it does in the port.
+// runs none (D36). Since file 8b0870fd, MAGIC_NO_COMPRESS_FORK stops the
+// programs and not the libraries. Without it, the oracle lets libmagic fork,
+// and runs it with a PATH of one empty folder, where it finds no program. Each
+// program then fails in the same way, as it does in the port.
 
 func main() {
 	// The reference runs in the C locale with TZ=UTC (D33), as the tests of

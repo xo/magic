@@ -79,15 +79,15 @@ extracts with a program needs Go code in magic, or magic only finds it.
 ### The formats
 
 binwalk-ng has 115 signatures: the 111 of binwalk 3, and `eva`,
-`program_store`, `dlink_fw` and `minifs`. Its own code extracts 52 of them,
-13 outside programs extract 24, and it finds the other 39 and does not
+`program_store`, `dlink_fw` and `minifs`. Its own code extracts 53 of them,
+12 outside programs extract 23, and it finds the other 39 and does not
 extract them. In the tables, "binwalk-ng" means that its own code extracts
 the format, a program name means that program extracts it, and "none" means
 that binwalk-ng only finds it. A short signature has "(short)" after its
 name. The walker extracts every format of binwalk-ng's own code but `rar`
 and `qnx_ifs`, which need decoders that the walker does not have (D60). It
 decodes `lzfse` with `compress/lzfse`, and the chunks of `minifs` with
-`compress/xz` (D68). It also extracts 15 of the 24 formats of the programs.
+`compress/xz` (D68). It also extracts 14 of the 23 formats of the programs.
 It does not extract `arj`, `apfs`, `efigpt`, `ntfs`, `dmg`, `linux_kernel`,
 `pchrom`, `uefi_capsule` and `uefi_pi_volume`.
 
@@ -119,7 +119,7 @@ File systems and disk images:
 | `squashfs` | `sasquatch`, which reads the variants of vendors |
 | `cramfs`, `iso9660` | `7z` |
 | `apfs`, `efigpt` | `7z`. The walker only finds them |
-| `jffs2` | `jefferson` |
+| `jffs2` | binwalk-ng, with the crate `jeffers`. The walker translates the parts of jeffers that binwalk-ng calls. It stops an extraction that decodes more than 256 MiB, a limit that jeffers does not have |
 | `yaffs` | `unyaffs` |
 | `ubi` | `ubireader_extract_images` |
 | `ubifs` | `ubireader_extract_files` |

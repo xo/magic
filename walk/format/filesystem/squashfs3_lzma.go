@@ -20,6 +20,11 @@ import (
 //   - LZMADecoder.c of Broadcom, in LZMA/lzmalt, which decompress_lzma_alt
 //     calls. At the end of the data, it reads bytes of 0, it knows no end
 //     marker, and it can write past the end of its buffer.
+//
+// jffs2.go uses a fourth kind, lzmaRS, for the Rust crate lzma-rs 0.3,
+// which jeffers calls. It fails when it reads past the end of the data or
+// finds the end marker, and it copies the whole last match, so the caller
+// compares the size of the output with the size that it expects.
 
 // errLZMA is the error of LZMA data that a decoder rejects.
 var errLZMA = errors.New("squashfs: the LZMA data is not valid")
@@ -29,6 +34,7 @@ const (
 	lzmaSDK = iota
 	lzmaCPP
 	lzmaBRCM
+	lzmaRS
 )
 
 // The constants of LZMA.
@@ -124,7 +130,7 @@ func (d *lzmaDec) next() byte {
 		return d.src[d.pos-1]
 	}
 	switch d.kind {
-	case lzmaSDK:
+	case lzmaSDK, lzmaRS:
 		d.short = true
 	case lzmaCPP:
 		return 0xFF
@@ -264,7 +270,9 @@ func (d *lzmaDec) decode(limit int) error {
 			state = lzmaNext(state, 7, 10)
 			dist := d.distance(n)
 			if dist == 0xFFFFFFFF && d.kind != lzmaBRCM {
-				if d.short {
+				// lzma-rs accepts the marker only at the end of a stream
+				// that has no size, and the size of jeffers is known.
+				if d.short || d.kind == lzmaRS {
 					return errLZMA
 				}
 				return nil // the end marker
@@ -306,7 +314,7 @@ func (d *lzmaDec) decode(limit int) error {
 				return errLZMA
 			}
 		}
-		if d.kind != lzmaBRCM {
+		if d.kind != lzmaBRCM && d.kind != lzmaRS {
 			n = min(n, limit-pos)
 		}
 		for range n {

@@ -20,9 +20,9 @@ import (
 )
 
 // TestWalkJFFS2 walks JFFS2 images that jffs2Writer makes from a known tree,
-// in both byte orders, and compares the members with the tree. binwalk
-// extracts JFFS2 with jefferson, which the test does not run: the tree is
-// what jefferson writes from these images. The images use each compression
+// in both byte orders, and compares the members with the tree. binwalk-ng
+// extracts JFFS2 with the crate jeffers, and the tree is what it writes from
+// these images, at the root of the output. The images use each compression
 // that the writer has: none, zlib, rtime and lzma.
 func TestWalkJFFS2(t *testing.T) {
 	t.Parallel()
@@ -47,7 +47,7 @@ func TestWalkJFFS2(t *testing.T) {
 				if e.Offset != off || e.Size != int64(len(img)) {
 					t.Errorf("expected a match at %#x of %d bytes, got: %#x of %d", off, len(img), e.Offset, e.Size)
 				}
-				if got := membersBelow(t, e, "jffs2-root/"); !slices.Equal(got, exp) {
+				if got := membersBelow(t, e, ""); !slices.Equal(got, exp) {
 					t.Errorf("expected %q,\n got: %q", exp, got)
 				}
 			}
@@ -60,7 +60,8 @@ func TestWalkJFFS2(t *testing.T) {
 
 // jffs2Sample makes an image of the known tree, and returns the lines of
 // membersBelow for it. A file has several data nodes, one of which a later
-// version writes over, and the image has a hole, a device and links.
+// version writes over, and the image has a hole, a device, links and a
+// second name of a file.
 func jffs2Sample(order byteOrder) ([]byte, []string) {
 	rng := rand.New(rand.NewPCG(5, 6))
 	busybox := make([]byte, 10000)
@@ -87,7 +88,8 @@ func jffs2Sample(order byteOrder) ([]byte, []string) {
 	w.dirent(root, 1, dev, "dev", 4)
 	w.inode(dev, 1, 0o040755, 0, nil, 0, 0)
 	// bin/busybox: three nodes of zlib, and a later version of the middle
-	// one in rtime.
+	// one in rtime. The size of the file, isize, comes from the newest
+	// node, so the file ends with that node.
 	w.dirent(bin, 1, 10, "busybox", 8)
 	for i, v := range []uint32{1, 2, 3} {
 		lo, hi := i*4096, min((i+1)*4096, len(busybox))
@@ -96,8 +98,8 @@ func jffs2Sample(order byteOrder) ([]byte, []string) {
 	patched := slices.Clone(busybox)
 	copy(patched[4096:], bytes.Repeat([]byte("ab"), 100))
 	w.inode(10, 4, 0o100755, 4096, patched[4096:8192], 0x02, 4096)
-	// small.txt: no compression. A first entry of version 1 named
-	// "old.txt" loses to the entry of version 2.
+	// small.txt: no compression. jeffers keeps the newest entry of each
+	// name in a folder, so "old.txt" is a second name of the file.
 	w.dirent(root, 1, 11, "old.txt", 8)
 	w.dirent(root, 2, 11, "small.txt", 8)
 	w.inode(11, 1, 0o100644, 0, small, 0x00, len(small))
@@ -128,7 +130,7 @@ func jffs2Sample(order byteOrder) ([]byte, []string) {
 
 	exp := []string{
 		"bin/",
-		fileLine("bin/busybox", patched, true),
+		fileLine("bin/busybox", patched[:8192], true),
 		"bin/ls -> " + linkPath("bin/ls", "busybox"),
 		"dev/",
 		fileLine("dev/null", []byte("c 1 3"), false),
@@ -137,6 +139,7 @@ func jffs2Sample(order byteOrder) ([]byte, []string) {
 		"etc/config/",
 		fileLine("etc/config/a.conf", hole, false),
 		"etc/up -> " + linkPath("etc/up", "../small.txt"),
+		fileLine("old.txt", small, false),
 		"sh -> " + linkPath("sh", "/bin/busybox"),
 		fileLine("small.txt", small, false),
 	}

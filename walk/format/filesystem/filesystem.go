@@ -3,9 +3,9 @@
 // Package filesystem registers the file systems that binwalk-ng finds and
 // extracts: RomFS, which binwalk-ng extracts with its own code, SquashFS,
 // which binwalk-ng extracts with sasquatch, JFFS2, which binwalk-ng
-// extracts with jefferson, YAFFS2, which binwalk-ng extracts with unyaffs,
-// CramFS and ISO 9660, which binwalk-ng extracts with 7z, and UBI and
-// UBIFS, which binwalk-ng extracts with ubireader_extract_images and
+// extracts with the crate jeffers, YAFFS2, which binwalk-ng extracts with
+// unyaffs, CramFS and ISO 9660, which binwalk-ng extracts with 7z, and UBI
+// and UBIFS, which binwalk-ng extracts with ubireader_extract_images and
 // ubireader_extract_files, and MINIFS, which binwalk-ng extracts with its
 // own code.
 package filesystem

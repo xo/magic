@@ -55,6 +55,9 @@ type sink interface {
 	// truncate sets the length of the regular file name, which exists. A
 	// larger length adds a hole at the end.
 	truncate(name string, size int64) error
+	// removeFile removes the file or the link at name. It fails on a
+	// folder, and does nothing when name does not exist.
+	removeFile(name string) error
 	mkdirAll(name string) error
 	symlink(name, target string) error
 	chmod(name string, add fs.FileMode) error
@@ -153,6 +156,15 @@ func (o *Output) TruncateFile(name string, size int64) bool {
 	return o.sink.truncate(p, size) == nil
 }
 
+// RemoveFile is remove_file: it removes the file at name, and does not
+// follow a link at the end of the path. So it removes a link, and not its
+// target. It fails on a folder. A name that does not exist is not an error.
+// The bytes of the file still count against the limit of the output.
+func (o *Output) RemoveFile(name string) bool {
+	p, ok := o.full(name, false)
+	return ok && o.sink.removeFile(p) == nil
+}
+
 // CreateDirectory is create_directory: it makes a folder and its parents.
 func (o *Output) CreateDirectory(name string) bool {
 	p, ok := o.full(name, true)
@@ -222,8 +234,10 @@ func (o *Output) CreateSymlink(name, target string) bool {
 	} else {
 		base = o.rel(path.Join("/", path.Dir("/"+link), target))
 	}
+	// A target at the root of the output gives "../", with the slash, as the
+	// push of an empty path to a PathBuf in Rust gives. At the root itself,
+	// the link is empty, and the system refuses it.
 	rel := strings.Repeat("../", strings.Count(link, "/")) + base
-	rel = strings.TrimSuffix(rel, "/")
 	if rel == "" {
 		return false
 	}

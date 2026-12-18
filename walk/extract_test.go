@@ -44,12 +44,55 @@ func TestOutputSymlink(t *testing.T) {
 		{"usr/sbin/ls", "/bin/busybox", "../../bin/busybox"},
 		{"link", "x", "x"},
 		{"usr/up", "../../../../etc/passwd", "../etc/passwd"},
+		{"usr/sbin/root", "/", "../../"},
+		{"usr/top", "..", "../"},
 	} {
 		if !o.CreateSymlink(l[0], l[1]) {
 			t.Fatalf("%s: expected the link to be made", l[0])
 		}
 		if got := s.members[l[0]].Link; got != l[2] {
 			t.Errorf("%s -> %s: expected %q, got: %q", l[0], l[1], l[2], got)
+		}
+	}
+	if o.CreateSymlink("root", "/") {
+		t.Errorf("expected the empty link at the root to fail")
+	}
+}
+
+// TestOutputRemoveFile holds remove_file of binwalk-ng: it removes a file or
+// a link, not the target of the link, and not a folder.
+func TestOutputRemoveFile(t *testing.T) {
+	t.Parallel()
+	for _, disk := range []bool{false, true} {
+		var s sink = newMemSink()
+		if disk {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatalf("expected no error, got: %v", err)
+			}
+			t.Cleanup(func() { _ = root.Close() })
+			s = &rootSink{root: root}
+		}
+		o := newOutput(s, 1<<20)
+		if !o.CreateDirectory("d") || !o.CreateFile("d/f", []byte("f")) || !o.CreateSymlink("l", "d/f") {
+			t.Fatalf("expected the folder, the file and the link to be made")
+		}
+		if !o.RemoveFile("l") || !o.RemoveFile("missing") || o.RemoveFile("d") {
+			t.Errorf("expected the link and the missing file to go, and the folder to fail")
+		}
+		if ok, _ := s.exists("d/f"); !ok {
+			t.Errorf("expected the target of the link to stay")
+		}
+		if !o.RemoveFile("d/f") {
+			t.Errorf("expected the file to go")
+		}
+		for _, name := range []string{"l", "d/f"} {
+			if ok, _ := s.exists(name); ok {
+				t.Errorf("%s: expected it to be removed", name)
+			}
+		}
+		if mem, ok := s.(*memSink); ok && !slices.Equal(mem.order, []string{"d"}) {
+			t.Errorf("expected %q, got: %q", []string{"d"}, mem.order)
 		}
 	}
 }

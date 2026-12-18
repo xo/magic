@@ -179,7 +179,7 @@ the tree that made it. These are left:
    into the folder of a damaged one. The walker reads only the cabinet at
    the offset. Some checks of the header in libmspack, such as on
    `cbCabinet`, are not known.
-6. lzop, jefferson, unyaffs, ubireader and tsk_recover are not installed,
+6. lzop, unyaffs, ubireader and tsk_recover are not installed,
    so no test compares the walker with them. The tests compare with the
    tree that made each image, and with mksquashfs, unsquashfs, 7z,
    cabextract and lz4 where they are installed. Where sasquatch is

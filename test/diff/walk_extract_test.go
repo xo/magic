@@ -32,7 +32,7 @@ var internal = []string{
 	"android_sparse", "arcadyan", "autel", "bmp", "bzip2", "csman",
 	"dahua_zip", "dkbs", "dlink_fw", "dms", "dlink_tlv", "dlke", "dtb", "dxbc",
 	"encfw", "encrpted_img", "eva", "gif", "gpg_signed", "gzip", "jboot_sch2",
-	"jpeg", "lz4", "lzfse", "lzma", "matter_ota", "mbr", "mh01", "minifs",
+	"jffs2", "jpeg", "lz4", "lzfse", "lzma", "matter_ota", "mbr", "mh01", "minifs",
 	"openssl", "pcapng", "pem_certificate", "pem_private_key",
 	"pem_public_key", "png",
 	"program_store", "riff", "romfs", "shrs", "srecord", "srecord_generic",

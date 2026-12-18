@@ -107,6 +107,22 @@ func (s *memSink) truncate(name string, size int64) error {
 	return nil
 }
 
+func (s *memSink) removeFile(name string) error {
+	if name == "" {
+		return errNotFile
+	}
+	m, ok := s.members[name]
+	switch {
+	case !ok:
+		return nil
+	case m.Mode.IsDir():
+		return errNotFile
+	}
+	delete(s.members, name)
+	s.order = slices.DeleteFunc(s.order, func(n string) bool { return n == name })
+	return nil
+}
+
 func (s *memSink) mkdirAll(name string) error {
 	if name == "" {
 		return nil
@@ -345,6 +361,22 @@ func (s *rootSink) truncate(name string, size int64) error {
 		err = cerr
 	}
 	return err //nolint:wrapcheck // Output reports only false
+}
+
+func (s *rootSink) removeFile(name string) error {
+	if name == "" {
+		return errNotFile
+	}
+	fi, err := s.root.Lstat(name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err //nolint:wrapcheck // Output reports only false
+	case fi.IsDir():
+		return errNotFile
+	}
+	return s.root.Remove(name) //nolint:wrapcheck // Output reports only false
 }
 
 func (s *rootSink) mkdirAll(name string) error {

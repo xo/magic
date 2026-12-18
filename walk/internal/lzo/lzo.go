@@ -14,6 +14,18 @@ var errLZO = errors.New("lzo: the data is not valid")
 // one of four kinds by the size of its distance, and the literals that the
 // two low bits of a match add.
 func Decode(in []byte, limit int) ([]byte, error) {
+	return decode(in, limit, false)
+}
+
+// DecodeStrict is Decode as decompress_into of the Rust crate lzo 0.1.4,
+// which the crate jeffers calls. It also rejects an end marker whose length
+// is not 3. The library of C does not read that length.
+func DecodeStrict(in []byte, limit int) ([]byte, error) {
+	return decode(in, limit, true)
+}
+
+// decode is Decode, and DecodeStrict when strict is set.
+func decode(in []byte, limit int, strict bool) ([]byte, error) {
 	var out []byte
 	ip := 0
 	byteAt := func() (int, bool) {
@@ -140,8 +152,9 @@ func Decode(in []byte, limit int) ([]byte, error) {
 				dist += (int(in[ip]) >> 2) + (int(in[ip+1]) << 6)
 				ip += 2
 				if dist == 0 {
-					// The end of the stream.
-					if ip != len(in) {
+					// The end of the stream. Its length is t+2, and the
+					// marker has a length of 3.
+					if ip != len(in) || (strict && t != 1) {
 						return nil, errLZO
 					}
 					return out, nil

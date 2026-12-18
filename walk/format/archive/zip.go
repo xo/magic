@@ -46,7 +46,7 @@ func extractZIP(data []byte, off int, out *walk.Output) walk.Extraction {
 	}
 	b := data[off:]
 	w := &writer{out: out}
-	entries, base, ok := zipCentral(b)
+	entries, ok := zipCentral(b)
 	if !ok {
 		zipLocal(w, b)
 		return w.result()
@@ -55,7 +55,7 @@ func extractZIP(data []byte, off int, out *walk.Output) walk.Extraction {
 		if w.stopped {
 			break
 		}
-		zipEntry(w, b, base, e)
+		zipEntry(w, b, e)
 	}
 	return w.result()
 }
@@ -71,34 +71,36 @@ type zipCentralEntry struct {
 
 // zipCentral reads the central directory of b, as 7z finds it: it ends at
 // the last end of central directory, and starts the size of the directory
-// before it. The local headers are at their offsets from the start of the
-// archive, which is where the directory starts less its offset. When that
-// start is before b, 7z does not use the directory.
-func zipCentral(b []byte) ([]zipCentralEntry, int, bool) {
+// before it. The archive starts where the directory starts less its offset.
+// b starts with a local header, and 7z uses the directory only when the
+// archive starts there too. When it starts before b, or after the start of
+// b, such as at a second archive that follows the first, 7z reads the local
+// headers instead.
+func zipCentral(b []byte) ([]zipCentralEntry, bool) {
 	const eocdSize, centralSize = 22, 46
 	from := max(0, len(b)-(65535+eocdSize))
 	end := bytes.LastIndex(b[from:], []byte("PK\x05\x06"))
 	if end < 0 {
-		return nil, 0, false
+		return nil, false
 	}
 	end += from
 	if end+eocdSize > len(b) {
-		return nil, 0, false
+		return nil, false
 	}
 	le := binary.LittleEndian
 	count := int(le.Uint16(b[end+10:]))
 	start := end - int(le.Uint32(b[end+12:]))
 	if start < 0 {
-		return nil, 0, false
+		return nil, false
 	}
 	var entries []zipCentralEntry
 	for p := start; len(entries) < count; {
 		if p+centralSize > end || !bytes.HasPrefix(b[p:], []byte("PK\x01\x02")) {
-			return nil, 0, false
+			return nil, false
 		}
 		n, x, c := int(le.Uint16(b[p+28:])), int(le.Uint16(b[p+30:])), int(le.Uint16(b[p+32:]))
 		if p+centralSize+n+x+c > end {
-			return nil, 0, false
+			return nil, false
 		}
 		entries = append(entries, zipCentralEntry{
 			creator: int(le.Uint16(b[p+4:])),
@@ -113,11 +115,10 @@ func zipCentral(b []byte) ([]zipCentralEntry, int, bool) {
 		})
 		p += centralSize + n + x + c
 	}
-	base := start - int(le.Uint32(b[end+16:]))
-	if base < 0 {
-		return nil, 0, false
+	if start != int(le.Uint32(b[end+16:])) {
+		return nil, false
 	}
-	return entries, base, true
+	return entries, true
 }
 
 // zipLocalAt reports whether a local file header is at p in b.
@@ -129,7 +130,7 @@ func zipLocalAt(b []byte, p int) bool {
 // header is missing, or does not match the entry, 7z writes an empty file.
 // Else it writes the data that it decodes, up to the size of the member,
 // and keeps the bytes before an error of the data.
-func zipEntry(w *writer, b []byte, base int, e zipCentralEntry) {
+func zipEntry(w *writer, b []byte, e zipCentralEntry) {
 	h := zip.FileHeader{Name: e.name, CreatorVersion: uint16(e.creator), ExternalAttrs: e.attrs}
 	mode := h.Mode()
 	m := member{name: e.name, mode: mode}
@@ -144,7 +145,7 @@ func zipEntry(w *writer, b []byte, base int, e zipCentralEntry) {
 		return
 	}
 	m.mode = mode & fs.ModePerm
-	p := base + e.local
+	p := e.local
 	if !zipLocalAt(b, p) || !zipSameLocal(b[p:], e) {
 		w.write(m)
 		return

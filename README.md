@@ -168,6 +168,40 @@ formats (D61, D63):
 the LZX of CAB and CHM files, `compress/lzfse` the LZFSE of Apple, and
 `compress/adc` the ADC of older DMG files.
 
+### RAR archives
+
+`compress/rar` reads and writes RAR archives, from RAR 1.3 to RAR 7, with
+passwords, comments, solid archives, volumes and recovery records. It is a port
+of [rars](https://github.com/bitplane/rars), and writes the same bytes (D74,
+D75). magic does not import it. This program lists the files of an archive:
+
+```go
+r, err := rar.NewReader(f, size, &rar.ReaderOptions{Password: "secret"})
+if err != nil {
+	return err
+}
+for _, file := range r.Files {
+	fmt.Println(file.Name, file.UnpackedSize)
+}
+```
+
+`rar.NewWriter` makes an archive, and `rar.NewVolumeWriter` one in volumes:
+
+```go
+w, err := rar.NewWriter(out, &rar.WriterOptions{Level: 5, Recovery: 3})
+if err != nil {
+	return err
+}
+f, err := w.Create("hello.txt")
+if err != nil {
+	return err
+}
+if _, err := io.WriteString(f, "hello"); err != nil {
+	return err
+}
+return w.Close()
+```
+
 ## Read a Compound File
 
 The package `cfb` reads Compound Files, the container of Word, Excel and

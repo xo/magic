@@ -128,6 +128,24 @@ Phases 2 to 4 found these. None of them changes an answer of the gates.
     that the repository can hold, a test can check the rules of D65 on
     them. Source: D65.
 
+## RAR archives
+
+28. One field in the recovery record of RAR 5, the last 8 bytes of the header
+    of each chunk, has another value than rar of RARLAB gives it. The writer
+    copies rars there. rar repairs the archives all the same. No test compares
+    the lock of RAR 1.3 to 4.x with an old `rar`. Source: D75.
+29. `compress/rar` has no function that repairs an archive.
+    `internal/recovery` repairs data with the recovery records of RAR 2.0 to 7
+    and with `.rev` volumes, and only its tests use that part. Source: D74.
+30. `WriterOptions` has no choice of the method and the filters, which rars
+    has. `internal/pack` and `internal/pack50` can take them. Source: D74.
+31. A solid archive of RAR 1.3 or 1.5 at level 5, or at the default level, can
+    hold a file that no program can unpack. The writer copies this fault of
+    rars. When rars fixes it, port the fix. Source: D74.
+32. Not every option of the writer is compared with rars for files over
+    64 MiB. In RAR 2.9, level 4 and PPMd in a solid archive are left.
+    Distances over 4 GiB, which RAR 7 has, are not tested either. Source: D74.
+
 ## The binary walker
 
 The maintainers want magic to do the work of binwalk too: walk a binary file,

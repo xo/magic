@@ -1,0 +1,90 @@
+format rar14 mixed	c4d86e3e91b4bad45cdb906e
+format rar15 mixed	106877c36926b2fa2b48c70b
+format rar20 mixed	aa17141b1670cf505c5a123a
+format rar29 mixed	f0c09b47f93884dd933d5d01
+format rar14 level 1 mixed	314ed50f55be1e640eca49d7
+format rar15 level 1 mixed	2ea0624af3f6378180ef965f
+format rar20 level 1 mixed	f8243a65ea1c90c96e6639f6
+format rar29 level 1 mixed	e523b283fef48296be57a05e
+format rar14 level 2 mixed	c945f2e70bef738005a01690
+format rar15 level 2 mixed	157c0c9547c157d140a6bb04
+format rar20 level 2 mixed	64ba1c3b3be8488af06383f7
+format rar29 level 2 mixed	b6a1fbc9e550867908e4452d
+format rar14 level 3 mixed	f05e089278477b7d16e6616d
+format rar15 level 3 mixed	58e1d3cc973935e22bead259
+format rar20 level 3 mixed	aa17141b1670cf505c5a123a
+format rar29 level 3 mixed	4f1579e692270b7393f15c72
+format rar14 level 4 mixed	76712767ae6c6b34bb21cd9f
+format rar15 level 4 mixed	3458d0098cc8cc3f8d87ab4d
+format rar20 level 4 mixed	3cfcca54329af27b26112521
+format rar29 level 4 mixed	2e085341ae461051192cd912
+format rar14 level 5 mixed	c4d86e3e91b4bad45cdb906e
+format rar15 level 5 mixed	49ce4d660b5619ea4c244492
+format rar20 level 5 mixed	f3e348cd6fddf150feff2d29
+format rar29 level 5 mixed	fed0c44e258ea90f7cb9bd39
+format rar30 level 3 code	9d2357ebaeeaa8ae8eed16df
+format rar40 level 3 code	9d2357ebaeeaa8ae8eed16df
+format rar29 level 2 dict-size 1024k no-filter mixed	15bf5d4d04c14906414e253f
+format rar20 level 3 dict-size 4096k mixed	aa17141b1670cf505c5a123a
+format rar29 level 1 ppmd mixed	565928236b930c020cc0a85e
+format rar29 level 1 ppmd delta-filter 2 mixed	2284ec32574dbb061c39ad62
+format rar29 level 1 delta-filter 4 mixed	85b24d5d1ee13a8cd589068c
+format rar29 level 1 e8-filter mixed	3ce8828c285f65a436cc40d2
+format rar29 level 1 e8e9-filter mixed	8983ad7e8e855961b87d522e
+format rar29 level 1 itanium-filter mixed	3e6f37be9109fcc766df90a6
+format rar29 level 1 rgb-filter 192 mixed	74f8e96d519d3950a468c5b1
+format rar29 level 1 audio-filter 2 mixed	5f068d34c1bf74543afb8449
+format rar14 solid mixed	670828e7f3f485178e71812b
+format rar15 solid mixed	c35baced99882e7dd497a71d
+format rar20 solid mixed	ea60fa910704e3a779ac977e
+format rar29 solid mixed	e53f85b9037e0d3530f4ff5f
+format rar14 level 1 solid mixed	c9a0777dfc1aa4bec3d9c45c
+format rar15 level 1 solid mixed	f127dfdc7e27fccb27d1acc4
+format rar20 level 1 solid mixed	26d7b24098067af56f8d8f1e
+format rar29 level 1 solid mixed	5eb1cd58d45420902c9881a0
+format rar14 level 2 solid mixed	1e6ad10d8661fd99ef0f1919
+format rar15 level 2 solid mixed	95603b2dc3fa4cdacd1c59ec
+format rar20 level 2 solid mixed	b6582f66f3c26c8b9af07270
+format rar29 level 2 solid mixed	9bc5d509e8aa5a03e0afdb08
+format rar14 level 3 solid mixed	0c47f1ee36f596d4a0df2719
+format rar15 level 3 solid mixed	897e6a6c63788fb74b7306c9
+format rar20 level 3 solid mixed	ea60fa910704e3a779ac977e
+format rar29 level 3 solid mixed	c18195a616e36bf0df3b9c14
+format rar14 level 4 solid mixed	cd9ff0f90b97c47bbb240b1b
+format rar15 level 4 solid mixed	dd91e1b261a056493d73decf
+format rar20 level 4 solid mixed	2c765a21f1c4a4ce878c9bd3
+format rar29 level 4 solid mixed	a298713fd6f55fe80a2bf083
+format rar14 level 5 solid mixed	670828e7f3f485178e71812b
+format rar15 level 5 solid mixed	85de7b1c2d5950e1ad8ecc63
+format rar20 level 5 solid mixed	0d496a9e6a2480b424217a78
+format rar29 level 5 solid mixed	bdece3d82b66a7f91faa8f95
+format rar30 level 3 solid code	9d2357ebaeeaa8ae8eed16df
+format rar40 level 3 solid code	9d2357ebaeeaa8ae8eed16df
+format rar29 level 2 solid dict-size 1024k no-filter mixed	ba293a65baef06141cea86df
+format rar20 level 3 solid dict-size 4096k mixed	ea60fa910704e3a779ac977e
+format rar29 level 1 solid ppmd mixed	28cb7056f20c60171ae577c2
+format rar29 level 1 solid ppmd delta-filter 2 mixed	8ad0e5bf4dca3701200a671d
+format rar29 level 1 solid delta-filter 4 mixed	8e00980ca949c845fe1e1a4c
+format rar29 level 1 solid e8-filter mixed	96a503b05e3731ba24d0ed2d
+format rar29 level 1 solid e8e9-filter mixed	a6b52df12b8aca397cd41d92
+format rar29 level 1 solid itanium-filter mixed	23f9f737cb7315656cf498d8
+format rar29 level 1 solid rgb-filter 192 mixed	8996c72bb075c80e4252f992
+format rar29 level 1 solid audio-filter 2 mixed	34ec726dcee2373df2626ef9
+format rar29 level 0 mixed	c1a9b050630912d9faa5b75c
+format rar14 level 1 noise	dd1d0d8f91013a2f0d07686c
+format rar15 level 1 noise	8205ed4de581c30b52c74064
+format rar20 level 1 noise	8205ed4de581c30b52c74064
+format rar29 level 1 noise	8205ed4de581c30b52c74064
+format rar20 level 1 late	261fa1be0aa49d186aff8b5e
+format rar29 level 1 pieces	b437171168fa87eaabdf0946
+format rar29 level 1 stream	94041285fccc72281c148344
+comment rar14 empty	dd1d0d8f91013a2f0d07686c
+comment rar14 5	e7735ab937c314ab9f5b5212
+comment rar14 300	28eb06c588d35bc66ebb0ebb
+comment rar14 60000	f38fdecb6ad600b3b34755ef
+comment rar14 70000	d4886911793c4b66433b7a2e
+comment rar29 empty	811aaf61ad3ee1b2810fde81
+comment rar29 5	1b9ec6e5c40f74f4e26b8191
+comment rar29 300	7a79c3765dfc3b72e68c013d
+comment rar29 60000	e85434cbdd72da6b420fd447
+comment rar29 70000	6395f955e557deb20c57751e

@@ -22,7 +22,7 @@ these columns, separated by a tab:
 | `base` | the full hash of the base commit |
 | `matched` | the full hash of the last commit that magic matches, or empty before the base port is done |
 
-There are four upstreams. file is the upstream of the port of libmagic,
+There are five upstreams. file is the upstream of the port of libmagic,
 binwalk-ng is the upstream of the walker (D49, D60), and lzxd is the upstream
 of `compress/lzx`, the LZX decoder for ivy (D61). lzfse is the upstream of
 `compress/lzfse` (D63). It has its checkout in `upstream/lzfse/` and its
@@ -34,7 +34,11 @@ ledger in `docs/upstream/binwalk-ng.tsv`, and its oracle built by
 `test/oracle/build-binwalk.sh`. `docs/WALKER.md` says how a format of
 binwalk-ng is ported. lzxd has its checkout in `upstream/lzxd/` and its
 ledger in `docs/upstream/lzxd.tsv`, and has no oracle. The tests of
-`compress/lzx` check the port.
+`compress/lzx` check the port. rars is the upstream of `compress/rar` (D74).
+It has its checkout in `upstream/rars/` and its ledger in
+`docs/upstream/rars.tsv`, and has no oracle. The tests of `compress/rar` hold
+digests of archives that `rars add --threads 1` wrote. rars takes its salts
+and the time from the system, so both were fixed for those archives.
 
 ## The checkout
 
@@ -49,6 +53,7 @@ git clone https://github.com/file/file.git upstream/file
 git clone --recurse-submodules https://github.com/binwalk-ng/binwalk-ng.git upstream/binwalk-ng
 git clone https://codeberg.org/Lonami/lzxd.git upstream/lzxd
 git clone https://github.com/lzfse/lzfse.git upstream/lzfse
+git clone https://github.com/bitplane/rars.git upstream/rars
 ```
 
 lzxd moved from GitHub to codeberg.org on 2026-02-09, and its ledger follows

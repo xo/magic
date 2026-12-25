@@ -94,8 +94,8 @@ func TestPortMatchesTheOracle(t *testing.T) {
 	}
 	t.Logf("%d inputs, %d questions", len(inputs), asked)
 	if len(known) > 0 {
-		// The decoders of Go do not name each fault as the libraries of C
-		// do. docs/BACKLOG.md holds the item.
+		// The decoders of Go for bzip2, xz, lzma and zstd do not find each
+		// fault that the libraries of C find. docs/BACKLOG.md holds the item.
 		t.Logf("%d answers differ in how a decoder of Go reads damaged compressed data", len(known))
 		for i, k := range known {
 			if i == 10 {
@@ -121,23 +121,25 @@ func TestPortMatchesTheOracle(t *testing.T) {
 // whose answer has an error of a decoder on one side. libbz2, libzstd and
 // liblzma find damage at other points than the decoders of Go: one can
 // report an error where the other decodes nothing yet, or the other way.
+// compress/zlib finds each fault that zlib finds, so an answer about zlib
+// must be the same.
 func decoderDamaged(name, want, got string) bool {
 	if want == got || !strings.Contains(name, "~") {
 		return false
 	}
-	isErr := func(s string) bool {
-		return strings.Contains(s, "ERROR:[") || strings.Contains(s, "x-decompression-error-")
-	}
+	isErr := func(s string) bool { return errorText.MatchString(s) || errorMIME.MatchString(s) }
 	return isErr(want) || isErr(got)
 }
 
 var (
-	errorText = regexp.MustCompile(`ERROR:\[([a-z0-9]+): [^\]]*\]`)
-	errorMIME = regexp.MustCompile(`application/x-decompression-error-([a-z0-9]+)-[A-Za-z0-9-]*`)
+	errorText = regexp.MustCompile(`ERROR:\[(bzlib|xzlib|zstd): [^\]]*\]`)
+	errorAny  = regexp.MustCompile(`ERROR:\[[^\]]*\]`)
+	errorMIME = regexp.MustCompile(`application/x-decompression-error-(bzlib|xzlib|zstd)-[A-Za-z0-9-]*`)
 )
 
 // decoderText reports whether the answer of the port differs from the
-// oracle only in the text of an error of a decoder of compressed data.
+// oracle only in the text of an error of a decoder of compressed data, for
+// the decoders that decoderDamaged names.
 func decoderText(want oracle.Answer, got string, gerr error) bool {
 	if gerr != nil || want.Err != "" || got == want.Text {
 		return false

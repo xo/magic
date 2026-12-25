@@ -93,54 +93,74 @@ func gzipped(src []byte, limit int) ([]byte, error) {
 	if start >= n {
 		return nil, errTooShort
 	}
-	return inflate(flate.NewReader(bytes.NewReader(src[start:])), limit)
+	return inflate(src[start:], limit)
 }
 
 // zlibData is uncompresszlib of compress.c with the header of zlib, which
 // checks the Adler-32 at the end.
 func zlibData(src []byte, limit int) ([]byte, error) {
-	r, err := zlib.NewReader(bytes.NewReader(src))
-	switch {
-	case errors.Is(err, zlib.ErrDictionary):
+	const header, preset = 2, 0x20
+	if len(src) < header {
+		return nil, nil
+	}
+	if src[1]&preset != 0 {
+		// zlib reads the number of the dictionary first.
+		if len(src) < header+4 {
+			return nil, nil
+		}
 		return nil, errors.New("need dictionary")
-	case err != nil:
-		// The header is cut, and inflate waits for more.
-		return nil, nil //nolint:nilerr // zlib gives no output and no error
 	}
-	return inflate(r, limit)
-}
-
-// inflate is one call of inflate of zlib: what it can decode, at most limit
-// bytes. Data that is cut short is not an error.
-func inflate(r io.Reader, limit int) ([]byte, error) {
-	out, err := readMax(r, limit)
-	var ce flate.CorruptInputError
-	switch {
-	case err == nil || errors.Is(err, io.ErrUnexpectedEOF):
+	r, err := zlib.NewReader(bytes.NewReader(src))
+	if err != nil {
+		// libmagic calls zlib only for a header that is valid.
+		return nil, errors.New("incorrect header check")
+	}
+	out, ok, err := readMax(r, limit)
+	if ok {
 		return out, nil
-	case errors.Is(err, zlib.ErrChecksum):
-		return nil, errors.New("incorrect data check")
-	case errors.As(err, &ce):
-		// zlib names the fault, as "invalid distance too far back". Go's
-		// flate does not, so this gives the class of the error of zlib.
-		return nil, errors.New("data error")
 	}
-	return nil, err
+	if errors.Is(err, zlib.ErrChecksum) {
+		return nil, errors.New("incorrect data check")
+	}
+	return inflateCut(src[header:], out, limit)
 }
 
-// readMax reads r to its end or to limit bytes.
-func readMax(r io.Reader, limit int) ([]byte, error) {
-	var out []byte
-	buf := make([]byte, 32*1024)
-	for len(out) < limit {
-		n, err := r.Read(buf[:min(len(buf), limit-len(out))])
-		out = append(out, buf[:n]...)
-		if errors.Is(err, io.EOF) {
-			return out, nil
-		}
-		if err != nil {
-			return out, err //nolint:wrapcheck // inflate names the error by its kind
+// inflate is one call of inflate of zlib on deflate data: what it can
+// decode, at most limit bytes. Data that is cut short is not an error.
+func inflate(src []byte, limit int) ([]byte, error) {
+	out, ok, _ := readMax(flate.NewReader(bytes.NewReader(src)), limit)
+	if ok {
+		return out, nil
+	}
+	return inflateCut(src, out, limit)
+}
+
+// inflateCut gives the answer of zlib for deflate data that compress/flate
+// did not read to its end. out is what compress/flate gave.
+func inflateCut(src, out []byte, limit int) ([]byte, error) {
+	n, fault := check(src, limit)
+	if fault != "" {
+		return nil, errors.New(fault)
+	}
+	if n > len(out) {
+		// compress/flate waits for more bits than the last symbol has. With
+		// zeros after the data, it gives that symbol too.
+		pad := io.MultiReader(bytes.NewReader(src), bytes.NewReader(make([]byte, 8)))
+		out, _, _ = readMax(flate.NewReader(pad), n)
+	}
+	return out[:min(n, len(out))], nil
+}
+
+// readMax reads r to its end or to limit bytes. It returns false with the
+// error when r fails before that. zlib goes on after limit bytes until it
+// needs room for one more, so a fault right after them counts.
+func readMax(r io.Reader, limit int) ([]byte, bool, error) {
+	out, err := io.ReadAll(io.LimitReader(r, int64(limit)))
+	if err == nil && len(out) == limit {
+		var one [1]byte
+		if _, err = io.ReadFull(r, one[:]); errors.Is(err, io.EOF) {
+			err = nil
 		}
 	}
-	return out, nil
+	return out, err == nil, err
 }

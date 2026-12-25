@@ -447,16 +447,16 @@ func findStream(dir []cdfDir, name string, typ uint8) int {
 	return 0
 }
 
-// readUserStream is cdf_read_user_stream. found is false when the stream
-// is not in the directory.
-func (in *cdfInfo) readUserStream(h *cdfHeader, sat, ssat *cdfSAT, sst *cdfStream, dir []cdfDir, name string, scn *cdfStream) (ok, found bool) {
+// readUserStream is cdf_read_user_stream. It returns false when the stream
+// is not in the directory, or cannot be read.
+func (in *cdfInfo) readUserStream(h *cdfHeader, sat, ssat *cdfSAT, sst *cdfStream, dir []cdfDir, name string, scn *cdfStream) bool {
 	i := findStream(dir, name, cdfDirUserStream)
 	if i <= 0 {
 		*scn = cdfStream{}
-		return false, false
+		return false
 	}
 	d := &dir[i-1]
-	return in.readChain(h, sat, ssat, sst, d.firstSector, uint64(d.size), scn), true
+	return in.readChain(h, sat, ssat, sst, d.firstSector, uint64(d.size), scn)
 }
 
 // checkOffset is cdf_check_stream_offset: whether tail bytes at off are in
@@ -697,7 +697,10 @@ func (st *state) cdf(b *buffer) int {
 			expn = "Cannot read short stream"
 			break
 		}
-		i = st.cdfContents(in, &h, &sat, &ssat, &sst, dir, root, &scn, &expn)
+		// file_trycdf also names a summary that it cannot read, by the errno
+		// of an earlier step. It never prints that: cdf_file_dir_info runs
+		// after it, and either names the document or gives this reason.
+		i, expn = st.cdfContents(in, &h, &sat, &ssat, &sst, dir, root, &scn), "Cannot read section info"
 	}
 	if i != -1 {
 		return i
@@ -716,9 +719,9 @@ func (st *state) cdf(b *buffer) int {
 
 // cdfContents is the part of file_trycdf after the reader found the
 // directory: it names the document from its streams.
-func (st *state) cdfContents(in *cdfInfo, h *cdfHeader, sat, ssat *cdfSAT, sst *cdfStream, dir []cdfDir, root *cdfDir, scn *cdfStream, expn *string) int {
+func (st *state) cdfContents(in *cdfInfo, h *cdfHeader, sat, ssat *cdfSAT, sst *cdfStream, dir []cdfDir, root *cdfDir, scn *cdfStream) int {
 	notMime := st.flags&Mime == 0
-	if ok, _ := in.readUserStream(h, sat, ssat, sst, dir, "FileHeader", scn); ok {
+	if in.readUserStream(h, sat, ssat, sst, dir, "FileHeader", scn) {
 		const hwp = "HWP Document File"
 		if scn.n*scn.ss >= uint64(len(hwp)) && bytes.HasPrefix(scn.tab, []byte(hwp)) {
 			if notMime {
@@ -732,44 +735,26 @@ func (st *state) cdfContents(in *cdfInfo, h *cdfHeader, sat, ssat *cdfSAT, sst *
 	// catalog is cdf_file_catalog_info: the list of names of a Thumbs.db.
 	catalog := func() int {
 		var cat cdfStream
-		if ok, _ := in.readUserStream(h, sat, ssat, sst, dir, "Catalog", &cat); !ok {
+		if !in.readUserStream(h, sat, ssat, sst, dir, "Catalog", &cat) {
 			return -1
 		}
 		return st.cdfCatalog(&cat)
 	}
-	i := -1
-	ok, found := in.readUserStream(h, sat, ssat, sst, dir, "\x05SummaryInformation", scn)
-	if ok {
-		i = st.cdfCheckSummary(dir, scn, root, expn, catalog)
-	} else if found {
-		*expn = "Cannot read summary info"
-	}
-	if i <= 0 {
-		ok, found = in.readUserStream(h, sat, ssat, sst, dir, "\x05DocumentSummaryInformation", scn)
-		if ok {
-			i = st.cdfCheckSummary(dir, scn, root, expn, catalog)
-		} else if found {
-			*expn = "Cannot read summary info"
+	for _, name := range []string{"\x05SummaryInformation", "\x05DocumentSummaryInformation"} {
+		if in.readUserStream(h, sat, ssat, sst, dir, name, scn) {
+			if i := st.cdfCheckSummary(dir, scn, root, catalog); i > 0 {
+				return i
+			}
 		}
 	}
-	if i <= 0 {
-		i = st.cdfDirInfo(dir)
-		if i < 0 {
-			*expn = "Cannot read section info"
-		}
-	}
-	return i
+	return st.cdfDirInfo(dir)
 }
 
 // cdfCheckSummary is cdf_check_summary_info.
-func (st *state) cdfCheckSummary(dir []cdfDir, scn *cdfStream, root *cdfDir, expn *string, catalog func() int) int {
+func (st *state) cdfCheckSummary(dir []cdfDir, scn *cdfStream, root *cdfDir, catalog func() int) int {
 	notMime := st.flags&Mime == 0
 	i := st.cdfSummaryInfo(scn, root)
-	if i < 0 {
-		*expn = "Can't expand summary_info"
-		return i
-	}
-	if i == 1 {
+	if i != 0 {
 		return i
 	}
 	str := ""

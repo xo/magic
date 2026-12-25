@@ -46,7 +46,7 @@ func TestARJ(t *testing.T) {
 		}
 	}
 	check(t, got,
-		fmt.Sprint(40, " ", len(main)-2)+" high false ARJ archive data, header size: 51, version 11, minimum version to extract: 1, "+
+		fmt.Sprint(40, " ", len(main)-2)+" high true ARJ archive data, header size: 51, version 11, minimum version to extract: 1, "+
 			"flags: no password|slash-switched, compression method: stored, file type: comment header, "+
 			"original name: archive.arj, original file date: 2025-01-01 12:00:00, compressed file size: 0, "+
 			"uncompressed file size: 0, os: UNIX",

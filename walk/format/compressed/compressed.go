@@ -15,6 +15,9 @@
 // Without the decoder of xz, the walker rejects each candidate of xz and
 // lzma, because binwalk-ng decodes the data to find its size. Without the
 // decoder of zstd, it finds zstd data and cannot extract it.
+//
+// An xz stream that is not valid needs no import. The walker decodes it with
+// a decoder of its own, and writes what 7z writes: the data before the fault.
 package compressed
 
 import "github.com/xo/magic/walk"

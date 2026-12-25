@@ -1,6 +1,6 @@
 //go:build amd64 || arm64 || loong64 || mips64 || mips64le || ppc64 || ppc64le || riscv64 || s390x || sparc64 || wasm
 
-package archive
+package bcj
 
 import (
 	"bytes"
@@ -8,11 +8,11 @@ import (
 	"testing"
 )
 
-// TestSevenZipFilterChunks holds that each filter gives the same output
+// TestChunks holds that each filter gives the same output
 // when the data comes in small pieces as when it comes whole, because a
 // decoder writes its output in pieces of any size. test/diff compares the
 // output with 7z.
-func TestSevenZipFilterChunks(t *testing.T) {
+func TestChunks(t *testing.T) {
 	t.Parallel()
 	// Bytes that many filters convert, such as 0xE8, 0xEB, 0xF0 and 0x94.
 	marks := []byte{0xE8, 0xE9, 0x00, 0xFF, 0xEB, 0xF0, 0xF8, 0x94, 0x90, 0x48, 0x40, 0x7F, 0x10, 0xEF, 0x17, 0x97, 0x31}
@@ -24,18 +24,18 @@ func TestSevenZipFilterChunks(t *testing.T) {
 			data[i] = byte(r.Uint32())
 		}
 	}
-	for id, mk := range szFilters {
+	for id := uint64(3); id <= 10; id++ {
 		props := []byte(nil)
-		if id == szIDDelta {
+		if id == 3 {
 			props = []byte{3}
 		}
 		run := func(sizes func() int) []byte {
-			c, ok := mk(props)
+			c, ok := NewAt(id, props)
 			if !ok {
 				t.Fatalf("expected %q, got: %q", "properties accepted", "rejected")
 			}
 			var out bytes.Buffer
-			fw := &szFilterWriter{c: c, w: &out}
+			fw := &Writer{C: c, W: &out}
 			in := bytes.Clone(data)
 			for len(in) > 0 {
 				n := min(sizes(), len(in))
@@ -44,7 +44,7 @@ func TestSevenZipFilterChunks(t *testing.T) {
 				}
 				in = in[n:]
 			}
-			if err := fw.flush(); err != nil {
+			if err := fw.Flush(); err != nil {
 				t.Fatalf("expected no error, got: %v", err)
 			}
 			return out.Bytes()

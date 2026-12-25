@@ -7,7 +7,7 @@
 // 7-Zip and ARJ and cabextract for a cabinet, and with its own code for
 // POSIX tar and RAR. The walker runs no program (D36), so each extractor of
 // this package reads the archive in Go, and writes the files that
-// binwalk-ng writes. ARJ has no extractor: its file says why.
+// binwalk-ng writes.
 // binwalk-ng finds Debian packages too, and does not extract them.
 package archive
 

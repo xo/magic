@@ -7,7 +7,7 @@
 // Package flate is the inflater of the Go standard library, changed for the
 // binary walker to decode as miniz_oxide does, the inflater of binwalk. A
 // distance before the start of the output copies zeros, and a code with one
-// symbol may be incomplete.
+// symbol may be incomplete. [NewSevenZipReader] decodes as 7-Zip does.
 package flate
 
 import (
@@ -111,12 +111,21 @@ type huffmanDecoder struct {
 	linkMask uint32                   // mask the width of the link table
 }
 
+// codeRule says which incomplete codes a decoder takes.
+type codeRule int
+
+const (
+	ruleOneSymbol codeRule = iota // a code with one symbol
+	ruleComplete                  // none
+	ruleAny                       // each
+)
+
 // Initialize Huffman decoding tables from array of code lengths.
 // Following this function, h is guaranteed to be initialized into a complete
 // tree (i.e., neither over-subscribed nor under-subscribed). The exception is a
 // degenerate case where the tree has only a single symbol with length 1. Empty
 // trees are permitted.
-func (h *huffmanDecoder) init(lengths []int, codeLengths bool) bool {
+func (h *huffmanDecoder) init(lengths []int, rule codeRule) bool {
 	// Sanity enables additional runtime tests during Huffman
 	// table construction. It's intended to be used during
 	// development to supplement the currently ad-hoc unit tests.
@@ -169,12 +178,13 @@ func (h *huffmanDecoder) init(lengths []int, codeLengths bool) bool {
 	// TestDegenerateHuffmanCoding.
 	// The walker takes the rule of miniz_oxide, which binwalk uses: a code
 	// may be incomplete when it has one symbol, of any length, except the
-	// code of the code lengths, which must be complete.
+	// code of the code lengths, which must be complete. 7-Zip takes every
+	// incomplete code, and stops at bits that no symbol has.
 	used := 0
 	for _, c := range count {
 		used += c
 	}
-	if code != 1<<uint(max) && (codeLengths || used > 1) {
+	if n := 1 << uint(max); code > n || code < n && (rule == ruleComplete || rule == ruleOneSymbol && used > 1) {
 		return false
 	}
 
@@ -279,6 +289,9 @@ type decompressor struct {
 	r       Reader
 	rBuf    *bufio.Reader // created if provided io.Reader does not implement io.ByteReader
 	roffset int64
+
+	// Decode as 7-Zip does.
+	sevenZip bool
 
 	// Input bits, in top of b.
 	b  uint32
@@ -410,7 +423,11 @@ func (f *decompressor) readHuffman() error {
 	for i := nclen; i < len(codeOrder); i++ {
 		f.codebits[codeOrder[i]] = 0
 	}
-	if !f.h1.init(f.codebits[0:], true) {
+	lengths, symbols := ruleComplete, ruleOneSymbol
+	if f.sevenZip {
+		lengths, symbols = ruleAny, ruleAny
+	}
+	if !f.h1.init(f.codebits[0:], lengths) {
 		return CorruptInputError(f.roffset)
 	}
 
@@ -467,7 +484,7 @@ func (f *decompressor) readHuffman() error {
 		}
 	}
 
-	if !f.h1.init(f.bits[0:nlit], false) || !f.h2.init(f.bits[nlit:nlit+ndist], false) {
+	if !f.h1.init(f.bits[0:nlit], symbols) || !f.h2.init(f.bits[nlit:nlit+ndist], symbols) {
 		return CorruptInputError(f.roffset)
 	}
 
@@ -605,7 +622,11 @@ readLiteral:
 		// zeros, and copies those zeros for a distance before the start
 		// of the output. The dictionary of the decoder starts as zeros
 		// too, and its copy wraps the same way, so the walker takes such a
-		// distance as binwalk does.
+		// distance as binwalk does. 7-Zip stops there.
+		if f.sevenZip && dist > f.dict.histSize() {
+			f.err = CorruptInputError(f.roffset)
+			return
+		}
 
 		f.copyLen, f.copyDist = length, dist
 		goto copyHistory
@@ -790,7 +811,7 @@ func fixedHuffmanDecoderInit() {
 		for i := 280; i < 288; i++ {
 			bits[i] = 8
 		}
-		fixedHuffmanDecoder.init(bits[:], false)
+		fixedHuffmanDecoder.init(bits[:], ruleOneSymbol)
 	})
 }
 
@@ -800,6 +821,7 @@ func (f *decompressor) Reset(r io.Reader, dict []byte) error {
 		bits:     f.bits,
 		codebits: f.codebits,
 		dict:     f.dict,
+		sevenZip: f.sevenZip,
 		step:     (*decompressor).nextBlock,
 	}
 	f.makeReader(r)
@@ -825,6 +847,15 @@ func NewReader(r io.Reader) io.ReadCloser {
 	f.step = (*decompressor).nextBlock
 	f.dict.init(maxMatchOffset, nil)
 	return &f
+}
+
+// NewSevenZipReader is like [NewReader], but it decodes damaged data as 7-Zip
+// does: a distance before the start of the output is an error, and a code can
+// be incomplete.
+func NewSevenZipReader(r io.Reader) io.ReadCloser {
+	f := NewReader(r)
+	f.(*decompressor).sevenZip = true
+	return f
 }
 
 // NewReaderDict is like [NewReader] but initializes the reader

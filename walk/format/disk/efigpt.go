@@ -20,6 +20,8 @@ var EFIGPT = &walk.Signature{
 	Magic:       [][]byte{[]byte("\x55\xAAEFI PART")},
 	Description: "EFI Global Partition Table",
 	Parse:       parseEFIGPT,
+	Extract:     extractEFIGPT,
+	Carve:       true,
 }
 
 // parseEFIGPT is efigpt_parser.

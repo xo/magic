@@ -4,11 +4,8 @@
 //
 // This file translates src/formats/arj.rs of binwalk-ng.
 //
-// binwalk-ng extracts an ARJ archive with 7z, from src/formats/sevenzip.rs,
-// but the walker has no extractor for it. The size of the match is the
-// size of the main header only. binwalk-ng carves that many bytes, and 7z
-// cannot open them as an archive. So binwalk-ng extracts no file from an
-// ARJ archive, and the walker extracts none too.
+// binwalk-ng extracts an ARJ archive with 7z, from src/formats/sevenzip.rs.
+// arjfile.go writes the files that 7z writes.
 
 package archive
 
@@ -27,6 +24,8 @@ var ARJ = &walk.Signature{
 	Magic:       [][]byte{[]byte("\x60\xea")},
 	Description: "ARJ archive data",
 	Parse:       parseARJ,
+	Extract:     extractARJ,
+	Carve:       true,
 }
 
 // The offsets and sizes of an ARJ header. The fixed fields are 34 bytes.

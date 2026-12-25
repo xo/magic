@@ -170,7 +170,7 @@ func extractCompare(bw *oracle.Binwalk, dir string, i int, in corpus.Input, name
 	got := map[string][]string{}
 	images := map[string][]byte{} // the images of SquashFS by their offsets
 	resolve := map[string]bool{}  // the offsets of matches of an external format
-	partial := map[string]bool{}  // the offsets where binwalk-ng can give more files than the walker
+	skip := map[string]bool{}     // the offsets that the gate does not compare
 	seven := map[string][]byte{}  // the data from each match that binwalk-ng gives to 7z
 	for e, err := range walk.WalkBytes(context.Background(), in.Data, walk.WithFormats(names...)) {
 		if err != nil {
@@ -202,12 +202,11 @@ func extractCompare(bw *oracle.Binwalk, dir string, i int, in corpus.Input, name
 		if zero && len(tree) > 0 {
 			// binwalk-ng then runs the program again on more data, and can
 			// give other files.
-			partial[strconv.FormatInt(e.Offset, 16)] = true
+			skip[strconv.FormatInt(e.Offset, 16)] = true
 			continue
 		}
-		if !failed || partialLZMA(in.Name, e.Format) {
+		if !failed {
 			key := strconv.FormatInt(e.Offset, 16)
-			partial[key] = partialLZMA(in.Name, e.Format)
 			if _, ok := external[e.Format]; ok {
 				resolve[key] = true
 				tree = resolveLinks(tree, "")
@@ -230,7 +229,7 @@ func extractCompare(bw *oracle.Binwalk, dir string, i int, in corpus.Input, name
 	var msg string
 	for range 6 {
 		var retry bool
-		if msg, retry = binwalkCompare(bw, work, path, in.Name, names, got, images, seven, resolve, partial); !retry {
+		if msg, retry = binwalkCompare(bw, work, path, in.Name, names, got, images, seven, resolve, skip); !retry {
 			break
 		}
 	}
@@ -246,7 +245,7 @@ var has7z = sync.OnceValue(func() bool {
 // binwalkCompare extracts the input with binwalk, and returns how the
 // walker differs from it, or "". It reports whether the files of an external
 // format differ.
-func binwalkCompare(bw *oracle.Binwalk, work, path, name string, names []string, got map[string][]string, images, seven map[string][]byte, resolve, partial map[string]bool) (string, bool) {
+func binwalkCompare(bw *oracle.Binwalk, work, path, name string, names []string, got map[string][]string, images, seven map[string][]byte, resolve, skip map[string]bool) (string, bool) {
 	out := filepath.Join(work, "out")
 	if err := bw.Extract(path, out, names); err != nil {
 		if strings.Contains(err.Error(), "panicked") {
@@ -277,7 +276,7 @@ func binwalkCompare(bw *oracle.Binwalk, work, path, name string, names []string,
 	var diffs []string
 	retry := false
 	for _, k := range sortedKeys(want, got) {
-		if partial[k] && subset(got[k], want[k]) {
+		if skip[k] {
 			continue
 		}
 		if !slices.Equal(want[k], got[k]) {
@@ -306,6 +305,8 @@ var laterArchives atomic.Int64
 // 7z cannot open an archive, binwalk-ng runs it again on the data to the end of
 // the input. 7z then searches that data, and extracts the first archive that
 // it can open, of any format. The walker reads only the archive at the offset.
+// 7z names the file of a compressed stream after the archive, so the name of
+// one file alone can differ.
 func laterArchive(data []byte, names, tree []string) bool {
 	if len(tree) == 0 || len(data) == 0 {
 		return false
@@ -324,11 +325,18 @@ func laterArchive(data []byte, names, tree []string) bool {
 		}
 		later = resolveLinks(later, "")
 		slices.Sort(later)
-		if slices.Equal(later, tree) {
+		if slices.Equal(later, tree) || len(later) == 1 && len(tree) == 1 && content(later[0]) == content(tree[0]) {
 			return true
 		}
 	}
 	return false
+}
+
+// content returns the size and the hash of a line of fileLine, without the
+// name.
+func content(line string) string {
+	f := strings.Fields(strings.TrimSuffix(line, " +x"))
+	return strings.Join(f[max(len(f)-2, 0):], " ")
 }
 
 // sasquatchTree returns the files that sasquatch -ignore-errors writes of
@@ -356,26 +364,6 @@ func sasquatchTree(work string, img []byte) []string {
 	tree = resolveLinks(tree, filepath.ToSlash(dir))
 	slices.Sort(tree)
 	return tree
-}
-
-// partialLZMA reports whether binwalk-ng can give a part of the files of a
-// match of format in the input name, where the walker gives fewer. For a
-// damaged copy of the corpus, binwalk-ng runs 7z on 7-Zip data and on a bad
-// xz stream. 7z writes what it decoded from LZMA data before the error, in
-// steps of its own. The decoders of the walker give nothing for a stream
-// with an error, and D60 adds no decoder.
-func partialLZMA(name, format string) bool {
-	return (format == "7zip" || format == "xz") && strings.ContainsAny(name, "~[")
-}
-
-// subset reports whether every line of a is in b. Both are sorted.
-func subset(a, b []string) bool {
-	for _, l := range a {
-		if _, ok := slices.BinarySearch(b, l); !ok {
-			return false
-		}
-	}
-	return true
 }
 
 // memberLine describes a member of the walker as diskTree describes a file.

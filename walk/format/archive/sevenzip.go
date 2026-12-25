@@ -13,7 +13,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"io"
 	"io/fs"
 	"slices"
@@ -635,44 +634,6 @@ func szDecode(arc []byte, s *szStreams, i int, w io.Writer) error {
 	return nil
 }
 
-// szXZ wraps the LZMA2 data of a folder in an xz stream of one block with
-// no check, so that the stream decoder of xz decodes it.
-func szXZ(dict byte, data []byte, size int) []byte {
-	appendCRC := func(b []byte, from int) []byte {
-		return binary.LittleEndian.AppendUint32(b, crc32.ChecksumIEEE(b[from:]))
-	}
-	b := []byte("\xFD7zXZ\x00\x00\x00")
-	b = appendCRC(b, 6)
-	// The block header: its size in words less one, the flags of one
-	// filter and no sizes, the filter LZMA2 with its one byte of
-	// properties, padding, and its CRC.
-	block := len(b)
-	b = append(b, 2, 0, 0x21, 1, dict, 0, 0, 0)
-	b = appendCRC(b, block)
-	// The unpadded size of the block does not count the padding after the
-	// data.
-	unpadded := len(b) - block + len(data)
-	b = append(b, data...)
-	for range (4 - len(data)%4) % 4 {
-		b = append(b, 0)
-	}
-	// The index: one record of the unpadded size and the size of the data.
-	index := len(b)
-	b = append(b, 0)
-	b = binary.AppendUvarint(b, 1)
-	b = binary.AppendUvarint(b, uint64(unpadded))
-	b = binary.AppendUvarint(b, uint64(size))
-	for (len(b)-index)%4 != 0 {
-		b = append(b, 0)
-	}
-	b = appendCRC(b, index)
-	footer := binary.LittleEndian.AppendUint32(nil, uint32((len(b)-index)/4-1))
-	footer = append(footer, 0, 0)
-	b = binary.LittleEndian.AppendUint32(b, crc32.ChecksumIEEE(footer))
-	b = append(b, footer...)
-	return append(b, "YZ"...)
-}
-
 // szHeader reads the header of the archive arc, and decodes it first when
 // it is compressed.
 func szHeader(arc, b []byte) (szStreams, []szFile, error) {
@@ -791,6 +752,13 @@ func (s *szSink) close() {
 	}
 }
 
+// fault sets the mode of the file that a fault cut, as 7zz sets it.
+func (s *szSink) fault() {
+	if s.i < len(s.files) && s.left < s.sizes[s.i] && s.open && !s.files[s.i].link && s.files[s.i].mode&0o111 != 0 {
+		s.w.out.MakeExecutable(s.files[s.i].name)
+	}
+}
+
 // Write is the method of io.Writer.
 func (s *szSink) Write(p []byte) (int, error) {
 	n := len(p)
@@ -881,7 +849,9 @@ func extractSevenZip(data []byte, off int, out *walk.Output) walk.Extraction {
 		for _, f := range sink.files {
 			parent(out, f.name)
 		}
-		_ = szDecode(arc, &s, i, sink)
+		if err := szDecode(arc, &s, i, sink); err != nil {
+			sink.fault()
+		}
 	}
 	return w.result()
 }

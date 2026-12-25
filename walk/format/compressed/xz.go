@@ -10,10 +10,12 @@ package compressed
 import (
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/xo/magic/compress"
 	"github.com/xo/magic/walk"
 	"github.com/xo/magic/walk/internal/binwalk"
+	"github.com/xo/magic/walk/internal/lzma"
 )
 
 var errWrite = errors.New("compressed: the output refused the data")
@@ -31,6 +33,9 @@ func lzmaDecompress(data []byte, off int, out *walk.Output) walk.Extraction {
 	s, ok := compress.LookupStream(m)
 	if !ok {
 		return walk.Extraction{}
+	}
+	if m == compress.XZ && lzma.Filtered(data[off:]) {
+		s = func(src []byte, w io.Writer) (int, error) { return lzma.DecodeStream(w, src) }
 	}
 	w := &appender{out: out, name: "decompressed.bin"}
 	n, err := s(data[off:], w)
@@ -64,33 +69,14 @@ func xzHeader(data []byte) bool {
 
 // extractXZ7z writes what 7z writes for the xz data that binwalk-ng carves
 // at off, when a stream of it is not valid. 7z names the file after the
-// carved file, xz_<offset in hexadecimal>, and writes the data of each
-// valid stream. Of the stream that is not valid, the walker writes what
-// liblzma decodes of a stream that is cut short. 7z also writes a part of a
-// stream with bad data, which the walker does not.
+// carved file, xz_<offset in hexadecimal>. It writes the data of each valid
+// stream, and every byte before the fault of the stream that is not valid.
 func extractXZ7z(data []byte, off int, out *walk.Output) walk.Extraction {
-	s, ok := compress.LookupStream(compress.XZ)
-	if !ok {
-		return walk.Extraction{}
-	}
 	w := &appender{out: out, name: fmt.Sprintf("xz_%X", off)}
-	for next := off; next < len(data) && !w.failed; {
-		n, err := s(data[next:], w)
-		if err == nil {
-			next += n
-			continue
-		}
-		if _, decode, ok := compress.Lookup(compress.XZ); ok {
-			if part, err := decode(data[next:], 1<<62); err == nil {
-				_, _ = w.Write(part)
-			}
-		}
-		break
-	}
-	if w.failed || w.n == 0 {
-		return walk.Extraction{}
-	}
-	return walk.Extraction{OK: true}
+	// The result does not say whether a fault stopped 7z, because binwalk-ng
+	// takes the file in both cases.
+	_ = lzma.DecodeXZ(w, data[off:])
+	return walk.Extraction{OK: w.n > 0 && !w.failed}
 }
 
 // parseXZ is xz_parser. It adds the size of each stream that follows the

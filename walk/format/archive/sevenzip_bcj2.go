@@ -32,6 +32,8 @@ func (r *szBCJ2Range) init() {
 	for i := range r.probs {
 		r.probs[i] = szBCJ2ProbTotal >> 1
 	}
+	// The first byte is always 0.
+	r.bad = len(r.in) > 0 && r.in[0] != 0
 	for range 5 {
 		r.code = r.code<<8 | uint32(r.byte())
 	}
@@ -47,22 +49,25 @@ func (r *szBCJ2Range) byte() byte {
 	return b
 }
 
-// bit decodes one bit with the probability p.
+// bit decodes one bit with the probability p. It takes the next byte at once
+// when the range is small, so that a stream that is cut ends at the same
+// opcode as in 7z.
 func (r *szBCJ2Range) bit(p *uint16) bool {
+	bound := (r.rng >> szBCJ2ProbBits) * uint32(*p)
+	one := r.code >= bound
+	if one {
+		r.rng -= bound
+		r.code -= bound
+		*p -= *p >> szBCJ2MoveBits
+	} else {
+		r.rng = bound
+		*p += (szBCJ2ProbTotal - *p) >> szBCJ2MoveBits
+	}
 	if r.rng < szBCJ2TopValue {
 		r.rng <<= 8
 		r.code = r.code<<8 | uint32(r.byte())
 	}
-	bound := (r.rng >> szBCJ2ProbBits) * uint32(*p)
-	if r.code < bound {
-		r.rng = bound
-		*p += (szBCJ2ProbTotal - *p) >> szBCJ2MoveBits
-		return false
-	}
-	r.rng -= bound
-	r.code -= bound
-	*p -= *p >> szBCJ2MoveBits
-	return true
+	return one
 }
 
 // szBCJ2Jump reports whether b1 after b0 is an opcode that BCJ2 converts:
@@ -136,9 +141,6 @@ func szDecodeBCJ2(_ *szCoder, in [][]byte, size int, w io.Writer) error {
 			}
 			continue
 		}
-		if r.bad {
-			break
-		}
 		var v []byte
 		if b == 0xE8 {
 			if len(call) < 4 {
@@ -157,6 +159,9 @@ func szDecodeBCJ2(_ *szCoder, in [][]byte, size int, w io.Writer) error {
 		n := min(4, size-written-len(out))
 		out = append(out, d[:n]...)
 		prev = d[3]
+		if r.bad {
+			break
+		}
 	}
 	if err := flush(); err != nil {
 		return err

@@ -4,7 +4,9 @@
 // and Delta.c of 7-Zip by Igor Pavlov, which are in the public domain. Each
 // function names the C function that it copies. They decode only.
 
-package archive
+// Package bcj holds the filters of 7-Zip archives and of xz: the filters of
+// branches, which change the addresses in the code of a processor, and Delta.
+package bcj
 
 import (
 	"encoding/binary"
@@ -12,28 +14,29 @@ import (
 	"io"
 )
 
-// szConverter changes data in place as a filter of 7-Zip decodes it. It
+// Converter changes data in place as a filter of 7-Zip decodes it. It
 // keeps its state between calls, and returns the count of bytes at the
 // start of b that it finished. The bytes after them come again at the
 // start of the next call, with more data after them.
-type szConverter interface {
+type Converter interface {
 	convert(b []byte) int
 }
 
-// szFilterWriter runs a filter on the data written to it, and writes the
+// Writer runs a filter on the data written to it, and writes the
 // result to w.
-type szFilterWriter struct {
-	c   szConverter
-	w   io.Writer
+type Writer struct {
+	C Converter
+	W io.Writer
+
 	buf []byte // the bytes that the filter did not finish
 }
 
 // Write is the method of io.Writer.
-func (f *szFilterWriter) Write(p []byte) (int, error) {
+func (f *Writer) Write(p []byte) (int, error) {
 	f.buf = append(f.buf, p...)
-	n := f.c.convert(f.buf)
+	n := f.C.convert(f.buf)
 	if n > 0 {
-		if _, err := f.w.Write(f.buf[:n]); err != nil {
+		if _, err := f.W.Write(f.buf[:n]); err != nil {
 			return 0, fmt.Errorf("writing the output of a filter: %w", err)
 		}
 		f.buf = f.buf[:copy(f.buf, f.buf[n:])]
@@ -41,10 +44,10 @@ func (f *szFilterWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// flush writes the bytes at the end that the filter did not change, as the
+// Flush writes the bytes at the end that the filter did not change, as the
 // FilterCoder of 7-Zip writes them at the end of the stream.
-func (f *szFilterWriter) flush() error {
-	_, err := f.w.Write(f.buf)
+func (f *Writer) Flush() error {
+	_, err := f.W.Write(f.buf)
 	f.buf = nil
 	if err != nil {
 		return fmt.Errorf("writing the output of a filter: %w", err)
@@ -52,31 +55,40 @@ func (f *szFilterWriter) flush() error {
 	return nil
 }
 
-// szBranch is a filter of branches that keeps only the position of the
+// branch is a filter of branches that keeps only the position of the
 // data, ip.
-type szBranch struct {
+type branch struct {
 	ip   uint32
 	conv func(b []byte, ip uint32) int
 }
 
-func (f *szBranch) convert(b []byte) int {
+func (f *branch) convert(b []byte) int {
 	n := f.conv(b, f.ip)
 	f.ip += uint32(n)
 	return n
 }
 
-// szBranchFilter makes a filter of branches that takes no properties.
-func szBranchFilter(conv func(b []byte, ip uint32) int) func([]byte) (szConverter, bool) {
-	return func(props []byte) (szConverter, bool) {
-		return &szBranch{conv: conv}, len(props) == 0
+// branchFilter makes a filter of branches that takes no properties.
+func branchFilter(conv func(b []byte, ip uint32) int) func([]byte) (Converter, bool) {
+	return func(props []byte) (Converter, bool) {
+		return &branch{conv: conv}, len(props) == 0
 	}
 }
 
-// newSzARM64 makes the filter ARM64. Its properties are empty, or the
-// position of the start in 4 bytes, a multiple of 4, as the decoder of
-// BranchMisc.cpp accepts them.
-func newSzARM64(props []byte) (szConverter, bool) {
-	f := &szBranch{conv: szARM64Convert}
+// NewPPC, NewIA64, NewARM, NewARMT and NewSPARC make the filters of branches
+// that take no properties.
+var (
+	NewPPC   = branchFilter(ppcConvert)
+	NewIA64  = branchFilter(ia64Convert)
+	NewARM   = branchFilter(armConvert)
+	NewARMT  = branchFilter(armtConvert)
+	NewSPARC = branchFilter(sparcConvert)
+)
+
+// NewARM64 makes the filter ARM64. Its properties are empty, or the
+// position of the start in 4 bytes, a multiple of 4.
+func NewARM64(props []byte) (Converter, bool) {
+	f := &branch{conv: arm64Convert}
 	switch len(props) {
 	case 0:
 	case 4:
@@ -90,19 +102,44 @@ func newSzARM64(props []byte) (szConverter, bool) {
 	return f, true
 }
 
-// szX86 is the filter BCJ, for the code of x86.
-type szX86 struct {
+// x86 is the filter BCJ, for the code of x86.
+type x86 struct {
 	ip   uint32
 	mask uint32
 }
 
-func newSzX86(props []byte) (szConverter, bool) {
-	return &szX86{}, len(props) == 0
+// NewX86 makes the filter BCJ. It takes no properties.
+func NewX86(props []byte) (Converter, bool) {
+	return &x86{}, len(props) == 0
 }
 
-// szX86MSByte reports whether b is the high byte of a near offset: 0x00 or
+// NewAt makes the filter of a block of xz with the identifier id, from its
+// properties. A filter of branches takes no properties, or the position of
+// the start of the data in 4 bytes.
+func NewAt(id uint64, props []byte) (Converter, bool) {
+	if id == 3 {
+		return NewDelta(props)
+	}
+	var start uint32
+	switch len(props) {
+	case 0:
+	case 4:
+		start = binary.LittleEndian.Uint32(props)
+	default:
+		return nil, false
+	}
+	conv, ok := map[uint64]func([]byte, uint32) int{
+		5: ppcConvert, 6: ia64Convert, 7: armConvert, 8: armtConvert, 9: sparcConvert, 10: arm64Convert,
+	}[id]
+	if id == 4 {
+		return &x86{ip: start}, true
+	}
+	return &branch{ip: start, conv: conv}, ok
+}
+
+// x86MSByte reports whether b is the high byte of a near offset: 0x00 or
 // 0xFF. It is Test86MSByte of Bra86.c.
-func szX86MSByte(b byte) bool {
+func x86MSByte(b byte) bool {
 	return (b+1)&0xFE == 0
 }
 
@@ -110,7 +147,7 @@ func szX86MSByte(b byte) bool {
 // (0xE9) with a near offset holds an absolute address, which it makes
 // relative again. mask holds which of the 3 bytes before were 0xE8 or 0xE9,
 // as the encoder kept them.
-func (f *szX86) convert(data []byte) int {
+func (f *x86) convert(data []byte) int {
 	if len(data) < 5 {
 		return 0
 	}
@@ -123,28 +160,35 @@ func (f *szX86) convert(data []byte) int {
 		for p < size && data[p]&0xFE != 0xE8 {
 			p++
 		}
-		d := p - pos
-		pos = p
 		if p >= size {
-			if d > 2 {
+			// 7z looks at 4 bytes at a time, from the last branch, so it
+			// can finish up to 3 of the last 4 bytes. A fault in the data
+			// after them shows how many.
+			end := pos + (size-pos+3)&^3
+			for p < end && data[p]&0xFE != 0xE8 {
+				p++
+			}
+			if d := p - pos; d > 2 {
 				f.mask = 0
 			} else {
 				f.mask = mask >> uint(d)
 			}
-			f.ip += uint32(pos)
-			return pos
+			f.ip += uint32(p)
+			return p
 		}
+		d := p - pos
+		pos = p
 		if d > 2 {
 			mask = 0
 		} else {
 			mask >>= uint(d)
-			if mask != 0 && (mask > 4 || mask == 3 || szX86MSByte(data[p+int(mask>>1)+1])) {
+			if mask != 0 && (mask > 4 || mask == 3 || x86MSByte(data[p+int(mask>>1)+1])) {
 				mask = mask>>1 | 4
 				pos++
 				continue
 			}
 		}
-		if !szX86MSByte(data[p+4]) {
+		if !x86MSByte(data[p+4]) {
 			mask = mask>>1 | 4
 			pos++
 			continue
@@ -155,7 +199,7 @@ func (f *szX86) convert(data []byte) int {
 		v -= cur
 		if mask != 0 {
 			sh := (mask & 6) << 2
-			if szX86MSByte(byte(v >> sh)) {
+			if x86MSByte(byte(v >> sh)) {
 				v ^= uint32(0x100)<<sh - 1
 				v -= cur
 			}
@@ -168,9 +212,9 @@ func (f *szX86) convert(data []byte) int {
 	}
 }
 
-// szARMConvert is ARM_Convert of Bra.c, to decode: a BL instruction holds
+// armConvert is ARM_Convert of Bra.c, to decode: a BL instruction holds
 // an absolute address in its 24 low bits, in words.
-func szARMConvert(data []byte, ip uint32) int {
+func armConvert(data []byte, ip uint32) int {
 	i := 0
 	for ; i+4 <= len(data); i += 4 {
 		if data[i+3] != 0xEB {
@@ -185,10 +229,10 @@ func szARMConvert(data []byte, ip uint32) int {
 	return i
 }
 
-// szARMTConvert is ARMT_Convert of Bra.c, to decode: a BL instruction of
+// armtConvert is ARMT_Convert of Bra.c, to decode: a BL instruction of
 // Thumb, in two halves of 16 bits, holds an absolute address in half
 // words.
-func szARMTConvert(data []byte, ip uint32) int {
+func armtConvert(data []byte, ip uint32) int {
 	if len(data) < 4 {
 		return 0
 	}
@@ -210,9 +254,9 @@ func szARMTConvert(data []byte, ip uint32) int {
 	return i
 }
 
-// szPPCConvert is PPC_Convert of Bra.c, to decode: a branch of PowerPC with
+// ppcConvert is PPC_Convert of Bra.c, to decode: a branch of PowerPC with
 // the bit AA clear and the bit LK set, in big-endian order.
-func szPPCConvert(data []byte, ip uint32) int {
+func ppcConvert(data []byte, ip uint32) int {
 	i := 0
 	for ; i+4 <= len(data); i += 4 {
 		if data[i]>>2 != 0x12 || data[i+3]&3 != 1 {
@@ -228,9 +272,9 @@ func szPPCConvert(data []byte, ip uint32) int {
 	return i
 }
 
-// szSPARCConvert is SPARC_Convert of Bra.c, to decode: a CALL of SPARC
+// sparcConvert is SPARC_Convert of Bra.c, to decode: a CALL of SPARC
 // whose offset fits in 22 bits, in big-endian order.
-func szSPARCConvert(data []byte, ip uint32) int {
+func sparcConvert(data []byte, ip uint32) int {
 	i := 0
 	for ; i+4 <= len(data); i += 4 {
 		if !(data[i] == 0x40 && data[i+1]&0xC0 == 0) && !(data[i] == 0x7F && data[i+1]&0xC0 == 0xC0) {
@@ -244,26 +288,26 @@ func szSPARCConvert(data []byte, ip uint32) int {
 	return i
 }
 
-// szIA64Branch gives, for the template of a bundle of IA-64, the slots
+// ia64Branch gives, for the template of a bundle of IA-64, the slots
 // that can hold a branch. It is kBranchTable of BraIA64.c.
-var szIA64Branch = [32]byte{
+var ia64Branch = [32]byte{
 	0, 0, 0, 0, 0, 0, 0, 0,
 	0, 0, 0, 0, 0, 0, 0, 0,
 	4, 4, 6, 6, 0, 0, 7, 7,
 	4, 4, 0, 0, 4, 4, 0, 0,
 }
 
-// szIA64Convert is IA64_Convert of BraIA64.c, to decode: a bundle of 16
+// ia64Convert is IA64_Convert of BraIA64.c, to decode: a bundle of 16
 // bytes holds 3 slots of 41 bits after a template of 5 bits, and a slot
 // that holds a branch holds an absolute address in 21 bits.
-func szIA64Convert(data []byte, ip uint32) int {
+func ia64Convert(data []byte, ip uint32) int {
 	if len(data) < 16 {
 		return 0
 	}
 	size := len(data) - 16
 	i := 0
 	for ; i <= size; i += 16 {
-		mask := uint32(szIA64Branch[data[i]&0x1F])
+		mask := uint32(ia64Branch[data[i]&0x1F])
 		bitPos := uint32(5)
 		for slot := range 3 {
 			if (mask>>slot)&1 == 0 {
@@ -298,10 +342,10 @@ func szIA64Convert(data []byte, ip uint32) int {
 	return i
 }
 
-// szARM64Convert is the decoder of the filter ARM64 of Bra.c, which xz
+// arm64Convert is the decoder of the filter ARM64 of Bra.c, which xz
 // uses too: a BL instruction holds an absolute address in words, and an
 // ADRP instruction with a small offset holds an absolute address in pages.
-func szARM64Convert(data []byte, ip uint32) int {
+func arm64Convert(data []byte, ip uint32) int {
 	i := 0
 	for ; i+4 <= len(data); i += 4 {
 		pc := ip + uint32(i)
@@ -327,24 +371,24 @@ func szARM64Convert(data []byte, ip uint32) int {
 	return i
 }
 
-// szDelta is the filter Delta: each byte is the sum of its value and the
+// delta is the filter Delta: each byte is the sum of its value and the
 // byte dist bytes before it in the output. It is Delta_Decode of Delta.c.
-type szDelta struct {
+type delta struct {
 	hist [256]byte // the last dist bytes of the output, as a ring
 	dist int
 	pos  int
 }
 
-// newSzDelta makes the filter Delta. The one byte of its properties is the
+// NewDelta makes the filter Delta. The one byte of its properties is the
 // distance less one.
-func newSzDelta(props []byte) (szConverter, bool) {
+func NewDelta(props []byte) (Converter, bool) {
 	if len(props) != 1 {
 		return nil, false
 	}
-	return &szDelta{dist: int(props[0]) + 1}, true
+	return &delta{dist: int(props[0]) + 1}, true
 }
 
-func (f *szDelta) convert(data []byte) int {
+func (f *delta) convert(data []byte) int {
 	for i := range data {
 		data[i] += f.hist[f.pos]
 		f.hist[f.pos] = data[i]

@@ -184,15 +184,6 @@ func TestWalkQNX(t *testing.T) {
 }
 
 // sortedNames returns the keys of trees in order.
-func sortedNames(trees map[string][]qnxFile) []string {
-	names := make([]string, 0, len(trees))
-	for name := range trees {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
-}
-
 // bytes writes the image.
 func (img qnxImage) bytes(t *testing.T) []byte {
 	t.Helper()

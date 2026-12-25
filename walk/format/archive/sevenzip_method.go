@@ -5,13 +5,13 @@ package archive
 import (
 	"bytes"
 	"compress/bzip2"
-	"compress/flate"
-	"encoding/binary"
 	"fmt"
 	"io"
 	"slices"
 
-	"github.com/xo/magic/compress"
+	"github.com/xo/magic/walk/internal/bcj"
+	"github.com/xo/magic/walk/internal/flate"
+	"github.com/xo/magic/walk/internal/lzma"
 )
 
 // The identifiers of the coders that the walker decodes, as 7-Zip writes
@@ -27,6 +27,7 @@ const (
 	szIDARMT    = "\x03\x03\x07\x01"
 	szIDSPARC   = "\x03\x03\x08\x05"
 	szIDARM64   = "\x0A"
+	szIDRISCV   = "\x0B"
 	szIDLZMA    = "\x03\x01\x01"
 	szIDLZMA2   = "\x21"
 	szIDDeflate = "\x04\x01\x08"
@@ -53,16 +54,16 @@ var szMethods = map[string]szMethod{
 // place as it streams. Each function makes the state of the filter from
 // the properties of the coder, and reports false for properties that
 // 7-Zip rejects.
-var szFilters = map[string]func(props []byte) (szConverter, bool){
-	szIDDelta: newSzDelta,
-	szIDX86:   newSzX86,
-	szIDPPC:   szBranchFilter(szPPCConvert),
-	szIDIA64:  szBranchFilter(szIA64Convert),
-	szIDARM:   szBranchFilter(szARMConvert),
-	szIDARMT:  szBranchFilter(szARMTConvert),
-	szIDSPARC: szBranchFilter(szSPARCConvert),
-	szIDARM64: newSzARM64,
-	szIDRISCV: newSzRISCV,
+var szFilters = map[string]func(props []byte) (bcj.Converter, bool){
+	szIDDelta: bcj.NewDelta,
+	szIDX86:   bcj.NewX86,
+	szIDPPC:   bcj.NewPPC,
+	szIDIA64:  bcj.NewIA64,
+	szIDARM:   bcj.NewARM,
+	szIDARMT:  bcj.NewARMT,
+	szIDSPARC: bcj.NewSPARC,
+	szIDARM64: bcj.NewARM64,
+	szIDRISCV: bcj.NewRISCV,
 }
 
 // szGraph decodes the coders of a folder.
@@ -85,11 +86,13 @@ func (g *szGraph) decode(j int, w io.Writer, depth int) error {
 		if !ok || c.numIn != 1 {
 			return errSevenZip
 		}
-		fw := &szFilterWriter{c: conv, w: w}
-		if err := g.input(g.firstIn[j], fw, depth); err != nil {
-			return err
+		fw := &bcj.Writer{C: conv, W: w}
+		// After a fault, 7z writes the bytes that the filter holds too.
+		err := g.input(g.firstIn[j], fw, depth)
+		if werr := fw.Flush(); err == nil {
+			err = werr
 		}
-		return fw.flush()
+		return err
 	}
 	m, ok := szMethods[c.id]
 	if !ok && c.id != szIDAES {
@@ -101,18 +104,23 @@ func (g *szGraph) decode(j int, w io.Writer, depth int) error {
 		// stream that gives nothing.
 		return nil
 	}
+	// After a fault in an input, 7z decodes the bytes before it.
 	in := make([][]byte, c.numIn)
+	var fault error
 	for k := range in {
 		b, err := g.inputBytes(g.firstIn[j]+k, depth)
-		if err != nil {
-			return err
+		if fault == nil {
+			fault = err
 		}
 		in[k] = b
 	}
 	if c.id == szIDAES {
-		return g.keys.decode(c, in, g.f.sizes[j], w)
+		m = g.keys.decode
 	}
-	return m(c, in, g.f.sizes[j], w)
+	if err := m(c, in, g.f.sizes[j], w); err != nil {
+		return err
+	}
+	return fault
 }
 
 // input writes the input stream k to w: a packed stream, or the output of
@@ -130,7 +138,8 @@ func (g *szGraph) input(k int, w io.Writer, depth int) error {
 	return errSevenZip
 }
 
-// inputBytes gives the input stream k whole. A packed stream is not copied.
+// inputBytes gives the input stream k whole, or the bytes before a fault. A
+// packed stream is not copied.
 func (g *szGraph) inputBytes(k int, depth int) ([]byte, error) {
 	if p := slices.Index(g.f.packed, k); p >= 0 {
 		return g.packs[p], nil
@@ -140,47 +149,44 @@ func (g *szGraph) inputBytes(k int, depth int) ([]byte, error) {
 		return nil, errSevenZip
 	}
 	buf := &szBuffer{max: g.f.sizes[g.f.bound[b]]}
-	if err := g.decode(g.f.bound[b], buf, depth+1); err != nil {
-		return nil, err
-	}
-	return buf.b, nil
+	err := g.decode(g.f.bound[b], buf, depth+1)
+	return buf.b, err
 }
 
 // szDecodeCopy is the method Copy.
 func szDecodeCopy(_ *szCoder, in [][]byte, size int, w io.Writer) error {
-	if len(in) != 1 || size > len(in[0]) {
+	if len(in) != 1 {
 		return errSevenZip
 	}
-	if _, err := w.Write(in[0][:size]); err != nil {
+	if _, err := w.Write(in[0][:min(size, len(in[0]))]); err != nil {
 		return fmt.Errorf("writing the data of Copy: %w", err)
+	}
+	if size > len(in[0]) {
+		return errSevenZip
 	}
 	return nil
 }
 
-// szDecodeLZMA is the method LZMA. It needs the stream decoder of LZMA,
-// which github.com/xo/magic/compress/xz registers.
+// szDecodeLZMA is the method LZMA.
 func szDecodeLZMA(c *szCoder, in [][]byte, size int, w io.Writer) error {
-	dec, ok := compress.LookupStream(compress.LZMA)
-	if !ok || len(in) != 1 || len(c.props) != 5 {
+	if len(in) != 1 {
 		return errSevenZip
 	}
-	// The header of a .lzma file: the properties, and the size of the data.
-	b := make([]byte, 0, 13+len(in[0]))
-	b = append(b, c.props...)
-	b = binary.LittleEndian.AppendUint64(b, uint64(size))
-	_, err := dec(append(b, in[0]...), w)
-	return err
+	if _, err := lzma.Decode(w, in[0], c.props, int64(size)); err != nil {
+		return fmt.Errorf("decoding LZMA: %w", err)
+	}
+	return nil
 }
 
-// szDecodeLZMA2 is the method LZMA2. It needs the stream decoder of xz,
-// which github.com/xo/magic/compress/xz registers.
+// szDecodeLZMA2 is the method LZMA2.
 func szDecodeLZMA2(c *szCoder, in [][]byte, size int, w io.Writer) error {
-	dec, ok := compress.LookupStream(compress.XZ)
-	if !ok || len(in) != 1 || len(c.props) != 1 {
+	if len(in) != 1 || len(c.props) != 1 {
 		return errSevenZip
 	}
-	_, err := dec(szXZ(c.props[0], in[0], size), w)
-	return err
+	if _, err := lzma.Decode2(w, in[0], c.props[0], int64(size), false); err != nil {
+		return fmt.Errorf("decoding LZMA2: %w", err)
+	}
+	return nil
 }
 
 // szDecodeDeflate is the method Deflate.
@@ -188,7 +194,7 @@ func szDecodeDeflate(_ *szCoder, in [][]byte, size int, w io.Writer) error {
 	if len(in) != 1 {
 		return errSevenZip
 	}
-	fr := flate.NewReader(bytes.NewReader(in[0]))
+	fr := flate.NewSevenZipReader(bytes.NewReader(in[0]))
 	_, err := io.Copy(w, io.LimitReader(fr, int64(size)))
 	_ = fr.Close()
 	if err != nil {

@@ -4,18 +4,15 @@
 // 5.8, which is under the BSD Zero Clause License (SPDX 0BSD). 7-Zip and xz
 // use the same filter for RISC-V.
 
-package archive
+package bcj
 
 import "encoding/binary"
 
-// szIDRISCV is the identifier of the filter RISCV, as 7z l -slt shows it.
-const szIDRISCV = "\x0B"
-
-// newSzRISCV makes the filter RISCV. Its properties are empty, or the
+// NewRISCV makes the filter RISCV. Its properties are empty, or the
 // position of the start in 4 bytes, a multiple of 2. 7-Zip 26.06 rejects the
 // other properties.
-func newSzRISCV(props []byte) (szConverter, bool) {
-	f := &szBranch{conv: szRISCVConvert}
+func NewRISCV(props []byte) (Converter, bool) {
+	f := &branch{conv: riscvConvert}
 	switch len(props) {
 	case 0:
 	case 4:
@@ -29,7 +26,7 @@ func newSzRISCV(props []byte) (szConverter, bool) {
 	return f, true
 }
 
-// szRISCVConvert is riscv_decode of riscv.c. An instruction starts at a
+// riscvConvert is riscv_decode of riscv.c. An instruction starts at a
 // multiple of 2 bytes, in little-endian order. The filter changes two kinds:
 //
 //   - A JAL that saves its return address in x1 or x5 holds an absolute
@@ -39,7 +36,7 @@ func newSzRISCV(props []byte) (szConverter, bool) {
 //     word is then an AUIPC of x2 that holds the second instruction. A pair
 //     that the encoder found in this form, before it changed anything, is
 //     stored as a false pair with another register.
-func szRISCVConvert(b []byte, ip uint32) int {
+func riscvConvert(b []byte, ip uint32) int {
 	const (
 		auipc   = 0x17
 		pageLow = 0xFFF

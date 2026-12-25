@@ -77,6 +77,10 @@ func ppmdDecode(order, mem uint32, src []byte, size int, w io.Writer) error {
 	for n := 0; n < size; n++ {
 		sym := p.decodeSymbol()
 		if sym < 0 || p.bad || p.rc.bad || p.rc.pos > len(src) {
+			// 7z writes the bytes before the fault.
+			if _, err := w.Write(buf); err != nil {
+				return fmt.Errorf("archive: writing PPMd data: %w", err)
+			}
 			return errPPMd
 		}
 		buf = append(buf, byte(sym))

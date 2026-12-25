@@ -24,6 +24,8 @@ var APFS = &walk.Signature{
 	Magic:       [][]byte{[]byte("NXSB")},
 	Description: "APple File System",
 	Parse:       parseAPFS,
+	Extract:     extractAPFS,
+	Carve:       true,
 }
 
 // parseAPFS is apfs_parser. The size wraps as the usize of binwalk does.

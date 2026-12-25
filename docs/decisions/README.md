@@ -73,7 +73,7 @@ D32 set the project up as a port of libmagic.
 | D50 | [The walker is the package walk, and returns an iterator](D050-the-walker-is-the-package-walk-and-returns-an-iterator.md) | Decided |
 | D51 | [The walker carries the keys of binwalk](D051-the-walker-carries-the-keys-of-binwalk.md) | Decided |
 | D52 | [The walker is built in five phases](D052-the-walker-is-built-in-five-phases.md) | Decided |
-| D53 | [CI runs on the current macOS runners](D053-ci-runs-on-the-current-macos-runners.md) | Decided. Amends D12. Amended by D78 |
+| D53 | [CI runs on the current macOS runners](D053-ci-runs-on-the-current-macos-runners.md) | Decided. Amends D12. Amended by D78. Amended by D82 |
 | D54 | [CI checks the format with gofmt](D054-ci-checks-the-format-with-gofmt.md) | Decided. Amends D12 |
 | D55 | [The test data of mimetype stays as it is](D055-the-test-data-of-mimetype-stays-as-it-is.md) | Decided |
 | D56 | [CI runs golangci-lint](D056-ci-runs-golangci-lint.md) | Decided. Amends D12 |
@@ -98,7 +98,8 @@ D32 set the project up as a port of libmagic.
 | D75 | [compress/rar follows RARLAB where rars refuses](D075-compress-rar-follows-rarlab-where-rars-refuses.md) | Decided. Amends D74. Amended by D76 |
 | D76 | [compress/rar has the capabilities of rar](D076-compress-rar-has-the-capabilities-of-rar.md) | Decided. Amends D74. Amends D75 |
 | D77 | [A workflow publishes the release of a tag](D077-a-workflow-publishes-the-release-of-a-tag.md) | Decided |
-| D78 | [macOS cannot fail CI](D078-macos-cannot-fail-ci.md) | Decided. Amends D12. Amends D53 |
+| D78 | [macOS cannot fail CI](D078-macos-cannot-fail-ci.md) | Decided. Amends D12. Amends D53. Amended by D82 |
 | D79 | [The walker can have new decoders](D079-the-walker-can-have-new-decoders.md) | Decided. Amends D60. Amends D68 |
 | D80 | [lzx reads LZX DELTA, and cfb reads more code pages and arrays](D080-lzx-reads-lzx-delta-and-cfb-reads-more-code-pages-and-arrays.md) | Decided. Amends D61. Amends D62 |
 | D81 | [CI runs the tests of four more targets](D081-ci-runs-the-tests-of-four-more-targets.md) | Decided. Amends D12 |
+| D82 | [magic tests macOS only on amd64](D082-magic-tests-macos-only-on-amd64.md) | Decided. Amends D53. Amends D78 |

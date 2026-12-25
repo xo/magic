@@ -10,15 +10,10 @@ permissions:
 
 jobs:
   test:
-    name: test ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # GitHub retired macos-13 and macos-14 (D53).
-          - {name: macos/amd64, os: macos-15-intel}
-          - {name: macos/arm64, os: macos-latest}
+    name: test macos/amd64
+    # GitHub is always short of runners of macOS on arm64, so nothing tests
+    # that target (D82).
+    runs-on: macos-15-intel
     env:
       CGO_ENABLED: "0"
     steps:

@@ -32,9 +32,11 @@ gofmt -l .
 CI runs the build, `go vet` and the tests on Linux and Windows. For the other
 targets, such as macOS, linux/386 and linux/arm, it builds and vets the root
 module, `compress/xz` and `compress/zstd`. It also runs the tests of
-linux/386, linux/arm, linux/s390x and js/wasm (D81). It runs no test on macOS. A
-maintainer starts `.github/workflows/macos.yml` by hand for that (D78). On
-linux/amd64, CI also fails on a file that is not formatted (D54), and runs
+linux/386, linux/arm, linux/s390x and js/wasm (D81). It runs no test on macOS.
+A maintainer starts `.github/workflows/macos.yml` by hand for that (D78). It
+tests macOS on amd64, and nothing runs the tests on Apple silicon (D82).
+
+On linux/amd64, CI also fails on a file that is not formatted (D54), and runs
 golangci-lint with `.golangci.yml` (D56). Run `golangci-lint run ./...` before
 you push. A `nolint` comment gives its reason on the same line.
 
@@ -125,7 +127,8 @@ Tag only when a maintainer says so. The root module has a plain semver tag.
 
 1. Push the commit to `main`, and wait for CI. Every job must pass on the
    commit before any tag (D57). CI does not test macOS, so start
-   `.github/workflows/macos.yml` too (D78).
+   `.github/workflows/macos.yml` too (D78). Say in the notes that no test ran
+   on Apple silicon (D82).
 2. Write the notes of the release to a file outside the repository. Tag the
    root with them, such as
    `git tag -a --cleanup=whitespace -F notes.md v0.12.0`, and push the tag.

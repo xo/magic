@@ -1,6 +1,6 @@
 # D78. macOS cannot fail CI
 
-Status: Decided. Amends D12. Amends D53.
+Status: Decided. Amends D12. Amends D53. Amended by D82.
 
 GitHub often has no free runner of macOS. The job then ends before it starts,
 and the whole run fails. The option `continue-on-error` does not help,

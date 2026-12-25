@@ -49,7 +49,7 @@ of `docs/PLAN.md`. Ask a maintainer.
 | changing `container`, which names the format inside a zip file, a Compound File or a Mobipocket book | D64, then D65 |
 | translating a file of libmagic | D29: the Go file opens with the notice of the C file, and names it |
 | tagging a release | D39, D47 and D57, then `CONTRIBUTING.md`, under Release. Tag only when a maintainer says so, and only after CI passes on the commit |
-| changing CI | D12, D70, D77, D78 and D81, then `.github/workflows/` |
+| changing CI | D12, D70, D77, D78, D81 and D82, then `.github/workflows/` |
 | looking for work that is known and not done | `docs/BACKLOG.md` |
 | working on the port of libmagic | D22 to D48, then `docs/PLAN.md` and `docs/BACKLOG.md`, under The port |
 | following upstream, or adding to the ledger | `docs/UPSTREAM.md`, D25, D26 and D48. After `matched` moves, run `test/oracle/build.sh` and `go generate` in `internal/table` |
@@ -121,7 +121,7 @@ and `dbmeta`. List them with `ListAgents`, and send a message with
 | `container/` | the package that names the format inside a zip file, a Compound File or a Mobipocket book, for ivy (D64, D65). magic does not import it. Its tests read the samples of `TestContainers` and write their own containers. Its `testdata/` holds two books of calibre |
 | `testdata/` | the sample files that the tests read, and the samples of formats in containers that `TestContainers` writes (D64) |
 | `.github/workflows/test.yml` | CI |
-| `.github/workflows/macos.yml`, `.github/workflows/release.yml` | the tests on macOS, which a maintainer starts by hand (D78), and the release of a tag (D77) |
+| `.github/workflows/macos.yml`, `.github/workflows/release.yml` | the tests on macOS amd64, which a maintainer starts by hand (D78, D82), and the release of a tag (D77) |
 | `docs/PLAN.md` | the plan of the port, the reviews and the open questions |
 | `docs/API.md` | the design of the new API, with its reviews and the answers of D42 |
 | `docs/WALKER.md` | the design of the binary walker, the formats of binwalk-ng, and the answers of D49 to D52 |

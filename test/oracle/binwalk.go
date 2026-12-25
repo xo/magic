@@ -49,7 +49,7 @@ func OpenBinwalk(t testing.TB) *Binwalk {
 // offset.
 //
 // Under load, binwalk can close its list of JSON before its worker logs the
-// result, and print only "]". Scan then runs it again, up to five times.
+// result, and print an empty list. Scan then runs it again, up to five times.
 func (b *Binwalk) Scan(path string, include []string, all bool) ([]BinwalkMatch, error) {
 	var err error
 	for range 5 {
@@ -61,8 +61,9 @@ func (b *Binwalk) Scan(path string, include []string, all bool) ([]BinwalkMatch,
 	return nil, err
 }
 
-// ErrBadJSON is the error of a run of binwalk whose JSON cannot be read.
-var ErrBadJSON = errors.New("binwalk printed JSON that cannot be read")
+// ErrBadJSON is the error of a run of binwalk whose JSON cannot be read, or
+// holds no analysis.
+var ErrBadJSON = errors.New("binwalk printed no JSON of one analysis")
 
 // scan runs binwalk once.
 func (b *Binwalk) scan(path string, include []string, all bool) ([]BinwalkMatch, error) {
@@ -92,7 +93,7 @@ func (b *Binwalk) scan(path string, include []string, all bool) ([]BinwalkMatch,
 		return nil, fmt.Errorf("%w: on %s: %w", ErrBadJSON, path, err)
 	}
 	if len(res) != 1 {
-		return nil, fmt.Errorf("binwalk on %s: expected one analysis, got: %d", path, len(res))
+		return nil, fmt.Errorf("%w: on %s: expected one analysis, got: %d", ErrBadJSON, path, len(res))
 	}
 	return res[0].Analysis.FileMap, nil
 }

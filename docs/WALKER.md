@@ -441,14 +441,15 @@ The walker follows binwalk-ng as the port follows libmagic (D49, D60):
 8. Each parser is fuzzed, in a later step. A parser reads hostile bytes, and
    must not panic or read past its limits.
 
-Seven things of binwalk-ng need care in the gates:
+Nine things of binwalk-ng need care in the gates:
 
 1. binwalk 3 sorted its matches by offset and then by a random identifier,
    so of two matches of the same confidence at one offset, it kept a random
    one. binwalk-ng sorts by offset only, and keeps the order of the scan.
    The gate still asks again, up to three times, when the answers differ.
 2. Under load, binwalk can close its list of JSON before its worker logs the
-   result, and print only "]". The client runs it again, up to five times.
+   result, and print an empty list. The client runs it again, up to five
+   times.
 3. The option `-y` takes many values, and takes the path of the file as one
    more. The client passes the list as `--include=` with an equals sign.
 4. binwalk can exit before its worker starts, and then it analyzes and
@@ -469,6 +470,13 @@ Seven things of binwalk-ng need care in the gates:
    decoder that stops where 7z stops (D60). For a damaged copy of `7zip` or
    `xz` data, the gate accepts members of the walker that are a part of the
    members of binwalk-ng.
+8. binwalk-ng gives an xz stream that is not valid to 7z. Without 7z, it
+   extracts nothing, and the gate does not compare such a stream.
+9. An extraction of binwalk-ng fails when every path that it wrote has a
+   length of zero. On btrfs, that is so for an empty folder too, and on ext4
+   it is not. The walker does as binwalk-ng on ext4. On a file system such as
+   btrfs, the gate does not compare a match that gives only empty files and
+   empty folders.
 
 The gate compares the files of an outside program only when that program
 is installed: 7z, sasquatch and cabextract. The other programs of the

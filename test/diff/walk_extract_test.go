@@ -139,6 +139,13 @@ func extractCompare(bw *oracle.Binwalk, dir string, i int, in corpus.Input, name
 		return fmt.Sprintf("%s: %v", in.Name, err)
 	}
 	defer func() { _ = os.RemoveAll(work) }()
+	// binwalk-ng fails when every path that it wrote has a length of zero. On
+	// a file system such as btrfs, that is so for an empty folder too.
+	fi, err := os.Stat(work)
+	if err != nil {
+		return fmt.Sprintf("%s: %v", in.Name, err)
+	}
+	zeroFolders := fi.Size() == 0
 	path := filepath.Join(work, "input")
 	if err := os.WriteFile(path, in.Data, 0o600); err != nil {
 		return fmt.Sprintf("%s: %v", in.Name, err)
@@ -154,14 +161,22 @@ func extractCompare(bw *oracle.Binwalk, dir string, i int, in corpus.Input, name
 		if !e.Extractable() {
 			continue
 		}
+		// binwalk-ng gives an xz stream that is not valid to 7z.
+		if e.Format == "xz" && strings.Contains(e.Description, "malformed") && !has7z() {
+			continue
+		}
 		var tree []string
-		failed := false
+		failed, zero := false, zeroFolders
 		for m, err := range e.Members(context.Background()) {
 			if err != nil {
 				failed = true
 				break
 			}
 			tree = append(tree, memberLine(m))
+			zero = zero && !strings.Contains(m.Name, "/") && (m.Mode.IsDir() || m.Mode.IsRegular() && m.Size == 0)
+		}
+		if zero && len(tree) > 0 {
+			continue
 		}
 		if !failed || partialLZMA(in.Name, e.Format) {
 			key := strconv.FormatInt(e.Offset, 16)
@@ -188,6 +203,12 @@ func extractCompare(bw *oracle.Binwalk, dir string, i int, in corpus.Input, name
 	}
 	return msg
 }
+
+// has7z reports whether binwalk-ng finds 7z.
+var has7z = sync.OnceValue(func() bool {
+	_, err := exec.LookPath("7z")
+	return err == nil
+})
 
 // binwalkCompare extracts the input with binwalk, and returns how the
 // walker differs from it, or "". It reports whether the files of an external

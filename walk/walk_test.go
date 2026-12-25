@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -157,6 +159,50 @@ func TestScanStops(t *testing.T) {
 	_, _, _, err := sc.scan(ctx, bytes.Repeat([]byte("z"), 4096))
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("expected %v, got: %v", context.Canceled, err)
+	}
+}
+
+// TestWalkFileErrors holds that a file that cannot be read gives one error,
+// and no match, as the analyze of binwalk-ng gives an error and does not
+// analyze empty data. An empty file is not an error.
+func TestWalkFileErrors(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	tests := []struct {
+		name string
+		path string
+		errs int
+	}{
+		{"missing", filepath.Join(dir, "missing"), 1},
+		{"folder", dir, 1},
+		{"empty", empty, 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var errs []error
+			for e, err := range WalkFile(t.Context(), test.path) {
+				if e != nil {
+					t.Errorf("expected no entry, got: %+v", e)
+				}
+				errs = append(errs, err)
+			}
+			if len(errs) != test.errs {
+				t.Fatalf("expected %d errors, got: %v", test.errs, errs)
+			}
+			for _, err := range errs {
+				if err == nil || !strings.Contains(err.Error(), test.path) {
+					t.Errorf("expected an error that names %s, got: %v", test.path, err)
+				}
+				if exp := test.name == "missing"; errors.Is(err, fs.ErrNotExist) != exp {
+					t.Errorf("expected fs.ErrNotExist to be %t, got: %v", exp, err)
+				}
+			}
+		})
 	}
 }
 

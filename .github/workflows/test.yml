@@ -122,8 +122,8 @@ jobs:
       matrix:
         include:
           - {goos: linux, goarch: "386"}
-          - {goos: linux, goarch: arm, exec: qemu-arm-static, skip: /compress/rar$}
-          - {goos: linux, goarch: s390x, exec: qemu-s390x-static, skip: /compress/rar$}
+          - {goos: linux, goarch: arm, exec: qemu-arm, skip: /compress/rar$}
+          - {goos: linux, goarch: s390x, exec: qemu-s390x, skip: /compress/rar$}
           - {goos: js, goarch: wasm, exec: go_js_wasm_exec, skip: /compress/rar$}
     env:
       CGO_ENABLED: "0"
@@ -139,7 +139,7 @@ jobs:
         if: ${{ startsWith(matrix.exec, 'qemu') }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-user-static
+          sudo apt-get install -y qemu-user
 
       - name: Test
         env:

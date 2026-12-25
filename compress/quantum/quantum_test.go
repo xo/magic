@@ -90,30 +90,31 @@ func TestDecode(t *testing.T) {
 			if !bytes.Equal(got, want) {
 				t.Fatalf("window %d, set %d: expected the %d bytes of the text, got: %d other bytes", window, set, len(want), len(got))
 			}
-			if got, ok := sevenZip(t, cabinet([]file{{"a.bin", len(want)}}, window, frames, sizes)); ok && !bytes.Equal(got, want) {
-				t.Fatalf("window %d, set %d: expected 7z to extract the text, got: %d other bytes", window, set, len(got))
+			if got, status := sevenZip(t, cabinet([]file{{"a.bin", len(want)}}, window, frames, sizes)); status > 0 || status == 0 && !bytes.Equal(got, want) {
+				t.Fatalf("window %d, set %d: expected 7z to extract the text, got: %d other bytes, status %d", window, set, len(got), status)
 			}
 		}
 	}
 }
 
-// sevenZip returns the file of the cabinet c, as 7z extracts it. It reports
-// false when 7z is not on PATH.
-func sevenZip(t *testing.T, c []byte) ([]byte, bool) {
+// sevenZip returns the file of the cabinet c, as 7z extracts it, and the exit
+// status of 7z. The status is -1 when 7z is not on PATH.
+func sevenZip(t *testing.T, c []byte) (data []byte, status int) {
 	t.Helper()
 	p, err := exec.LookPath("7z")
 	if err != nil || runtime.Compiler == "tinygo" {
-		return nil, false
+		return nil, -1
 	}
 	f := filepath.Join(t.TempDir(), "a.cab")
 	if err := os.WriteFile(f, c, 0o600); err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
-	b, err := exec.Command(p, "x", "-so", f).Output()
-	if err != nil {
-		t.Logf("7z: %v", err)
+	cmd := exec.Command(p, "x", "-so", f)
+	data, err = cmd.Output()
+	if cmd.ProcessState == nil {
+		t.Fatalf("expected no error, got: %v", err)
 	}
-	return b, true
+	return data, cmd.ProcessState.ExitCode()
 }
 
 // sampleText is the text of testdata/sample.cab.
@@ -169,8 +170,8 @@ func TestCAB(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Errorf("expected the %d bytes of the sample, got: %d other bytes", len(want), len(got))
 	}
-	if got, ok := sevenZip(t, b); ok && !bytes.Equal(got, want) {
-		t.Errorf("expected 7z to extract the sample, got: %d other bytes", len(got))
+	if got, status := sevenZip(t, b); status > 0 || status == 0 && !bytes.Equal(got, want) {
+		t.Errorf("expected 7z to extract the sample, got: %d other bytes, status %d", len(got), status)
 	}
 }
 
@@ -224,8 +225,8 @@ func TestSmallCABs(t *testing.T) {
 			t.Errorf("expected the encoder to write %s, got: other bytes", path)
 		}
 	}
-	if got, ok := sevenZip(t, window); ok && !bytes.Equal(got, expand(nil, tokens)) {
-		t.Errorf("expected 7z to extract window.cab, got: %d bytes", len(got))
+	if got, status := sevenZip(t, window); status > 0 || status == 0 && !bytes.Equal(got, expand(nil, tokens)) {
+		t.Errorf("expected 7z to extract window.cab, got: %d bytes, status %d", len(got), status)
 	}
 }
 
@@ -297,7 +298,9 @@ func TestCorrupt(t *testing.T) {
 		if _, err := d.Decode(nil, newEncoder(window).frame(lits), 100); err != nil {
 			t.Errorf("%s: expected no error after a reset, got: %v", tt.name, err)
 		}
-		if got, ok := sevenZip(t, cabinet([]file{{"a.bin", n}}, window, [][]byte{f}, []int{n})); ok && len(got) != 0 {
+		// An older 7z, such as that of Ubuntu 24.04, writes the bytes that it
+		// decoded, and also fails.
+		if got, status := sevenZip(t, cabinet([]file{{"a.bin", n}}, window, [][]byte{f}, []int{n})); status == 0 {
 			t.Errorf("%s: expected 7z to fail, got: %d bytes", tt.name, len(got))
 		}
 	}

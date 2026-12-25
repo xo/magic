@@ -209,15 +209,32 @@ func TestUncheckedVolumes(t *testing.T) {
 }
 
 // TestRecoveryVolumeBytes holds the bytes of recovery volumes. rar 7.30 writes
-// the same ones for the same volumes, which TestRARLABVolumes compares.
+// the same ones for the same volumes, which TestRARLABVolumes compares. The
+// time zone does not change them.
 func TestRecoveryVolumeBytes(t *testing.T) {
 	t.Parallel()
-	for i, want := range []string{"380d5b52597f71c6", "039ba132dfb39912", "f7a9afc42f1d1a36", "f6cba87f4083525a", "", "790185a94eaca96e", "0f0b60994a2fa40f"} {
+	for i, want := range []string{"380d5b52597f71c6", "039ba132dfb39912", "f7a9afc42f1d1a36", "d0b52b812bc31e8e", "", "790185a94eaca96e", "1b881f103172bdc0"} {
 		test := volumeCases[i]
 		if test.options.Password != "" {
 			continue // The volumes have random numbers.
 		}
-		_, revs, err := makeRecovery(archive(t, &test.options, repairSamples()), test.first, 3, &RepairOptions{MaxMemory: int64(-i)})
+		w, m, err := newMemoryWriter(&test.options)
+		if err != nil {
+			t.Fatalf("expected no error, got: %v", err)
+		}
+		for _, f := range repairSamples() {
+			out, err := w.CreateHeader(&FileHeader{Name: f.name, Modified: goldenTime(test.options.Format), HostOS: HostUnix, Attributes: 0o644})
+			if err != nil {
+				t.Fatalf("expected no error, got: %v", err)
+			}
+			if _, err := out.Write(f.data); err != nil {
+				t.Fatalf("expected no error, got: %v", err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("expected no error, got: %v", err)
+		}
+		_, revs, err := makeRecovery(m.bytes(), test.first, 3, &RepairOptions{MaxMemory: int64(-i)})
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}

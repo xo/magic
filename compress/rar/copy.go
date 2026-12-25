@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,10 +46,11 @@ func (w *Writer) Copy(f *File) error {
 	return w.CopyHeader(&h, f)
 }
 
-// CopyHeader is Copy with another name, owner, comment, other times and
-// attributes, or another target of a link of RAR 5. To make the header, change a copy of
-// File.FileHeader. What is the same as there stays as the archive holds it. An
-// empty Comment keeps the comment of the file. The Writer ignores a change of
+// CopyHeader is Copy with another name, version, owner, comment, other times and
+// attributes, or another target of a link of RAR 5. To make the header, change a
+// copy of File.FileHeader. What is the same as there stays as the archive holds
+// it. An empty Comment keeps the comment of the file. A new Version that is not 0
+// replaces the number at the end of the name. The Writer ignores a change of
 // the sizes, the checksums, the method and the encryption.
 func (w *Writer) CopyHeader(h *FileHeader, f *File) error {
 	if w.closed {
@@ -71,6 +73,12 @@ func (w *Writer) CopyHeader(h *FileHeader, f *File) error {
 	}
 	e := &entry{FileHeader: *h, copied: &copied{f: f}}
 	e.Store, e.SolidStart = false, false
+	if h.Version != f.Version && h.Version != 0 {
+		if f.Version != 0 {
+			e.Name = strings.TrimSuffix(e.Name, ";"+strconv.FormatUint(f.Version, 10))
+		}
+		w.prepareVersion(e)
+	}
 	if err := w.reown(e); err != nil {
 		return err
 	}

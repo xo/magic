@@ -749,6 +749,41 @@ func TestCopyVersion(t *testing.T) {
 	}
 }
 
+// TestCopyNewVersion gives a version to a file, and another one to an old copy.
+// rar must list the names with it.
+func TestCopyNewVersion(t *testing.T) {
+	t.Parallel()
+	for _, format := range []Format{RAR29, RAR50} {
+		t.Run(formatName(format), func(t *testing.T) {
+			t.Parallel()
+			o := &WriterOptions{Format: format}
+			b := archive(t, o, sampleFiles()[:1])
+			name := openArchive(t, b, "").Files[0].Name
+			for _, version := range []uint64{3, 12} {
+				var err error
+				b, err = rewrite(openArchive(t, b, ""), o, func(h *FileHeader) bool {
+					h.Version = version
+					return true
+				}, nil)
+				if err != nil {
+					t.Fatalf("expected no error, got: %v", err)
+				}
+				exp := fmt.Sprintf("%s;%d", name, version)
+				if f := openArchive(t, b, "").Files[0]; f.Name != exp || f.Version != version {
+					t.Errorf("expected %q %d, got: %q %d", exp, version, f.Name, f.Version)
+				}
+			}
+			needRAR(t)
+			dir := t.TempDir()
+			writeFile(t, dir, "a.rar", b[0])
+			runRAR(t, dir, "t", "-ver", "a.rar")
+			if got := runRAR(t, dir, "lb", "-ver", "a.rar"); strings.TrimSpace(got) != name+";12" {
+				t.Errorf("expected %q, got: %q", name+";12", got)
+			}
+		})
+	}
+}
+
 // TestCopyLink changes the target of a link. A link to a file that is gone stays.
 func TestCopyLink(t *testing.T) {
 	t.Parallel()

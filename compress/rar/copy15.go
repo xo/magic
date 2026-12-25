@@ -140,6 +140,9 @@ func (w *Writer) keep15(e *entry, c *coder15) error {
 		if wide {
 			r.flags |= file15Unicode
 		}
+		if e.Version != 0 {
+			r.flags |= file15Version
+		}
 	}
 	// The record of the times cannot stay next to a new comment.
 	if e.retimed() || e.Comment != "" && r.flags&file15ExtTime != 0 {

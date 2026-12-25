@@ -195,7 +195,7 @@ func (w *Writer) keep50(e *entry, c *coder50) error {
 	e.copied.k50 = k
 	if e.renamed() {
 		name := e.Name
-		if f.Version != 0 {
+		if f.Version != 0 || e.Version != 0 {
 			// The number of an old copy is in a record of its own.
 			version := uint64(0)
 			if i := strings.LastIndexByte(name, ';'); i >= 0 {

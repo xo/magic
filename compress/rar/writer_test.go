@@ -775,6 +775,60 @@ func recordSize(t *testing.T, b []byte) int64 {
 	return int64(len(b)) - r.RecoveryOffset
 }
 
+// TestVolumeSizesWithRecovery writes a stored file in volumes of many sizes
+// with a recovery record, whose size grows in steps. No volume can be over its
+// size, and rar must accept some of them.
+func TestVolumeSizesWithRecovery(t *testing.T) {
+	t.Parallel()
+	data := make([]byte, 45000)
+	r := rand.New(rand.NewPCG(0x766f6c, 0x7272))
+	for i := range data {
+		data[i] = byte(r.Uint32())
+	}
+	for _, percent := range []int{1, 5, 10} {
+		t.Run(fmt.Sprintf("recovery %d", percent), func(t *testing.T) {
+			t.Parallel()
+			for size := int64(3000); size <= 60000; size += 500 {
+				o := &WriterOptions{Format: RAR50, Store: true, VolumeSize: size, Recovery: percent}
+				w, m, err := newMemoryWriter(o)
+				if err != nil {
+					t.Fatalf("expected no error, got: %v", err)
+				}
+				out, err := w.Create("a.bin")
+				if err != nil {
+					t.Fatalf("expected no error, got: %v", err)
+				}
+				if _, err := out.Write(data); err != nil {
+					t.Fatalf("expected no error, got: %v", err)
+				}
+				if err := w.Close(); err != nil {
+					t.Errorf("volumes of %d bytes: expected no error, got: %v", size, err)
+					continue
+				}
+				for i, b := range m.bytes() {
+					if int64(len(b)) > size {
+						t.Errorf("volumes of %d bytes: expected no volume over the size, got: %d has %d", size, i, len(b))
+					}
+				}
+				f, err := openArchive(t, m.bytes(), "").Files[0].Open()
+				if err != nil {
+					t.Fatalf("expected no error, got: %v", err)
+				}
+				if got, err := io.ReadAll(f); err != nil || !bytes.Equal(got, data) {
+					t.Errorf("volumes of %d bytes: expected the data of the file, got: %d bytes, %v", size, len(got), err)
+				}
+				if _, err := exec.LookPath("rar"); err == nil && runtime.Compiler != "tinygo" && size%5000 == 0 {
+					dir := t.TempDir()
+					for i, b := range m.bytes() {
+						writeFile(t, dir, fmt.Sprintf("a.part%02d.rar", i+1), b)
+					}
+					runRAR(t, dir, "t", "a.part01.rar")
+				}
+			}
+		})
+	}
+}
+
 // needRAR skips a test that runs rar, if it is not installed. TinyGo cannot
 // start a program in another folder.
 func needRAR(t *testing.T) {

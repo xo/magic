@@ -369,6 +369,11 @@ func (v *volumes50) bodyBudget(quick int64) int64 {
 	}
 	v.budget = 0
 	least := max(v.max-v.overhead(max(v.max-v.fixed, 0), quick), 0)
+	// The recovery record grows in steps, and can be larger for a shorter body,
+	// so the first guess can be too large. rars then fails.
+	for least > 0 && !v.fits(least, quick) {
+		least = max(least-max(v.overhead(least, quick)+least-v.max, 1), 0)
+	}
 	if v.fits(least, quick) {
 		most := max(v.max-v.overhead(0, quick), 0) + 1
 		for most-least > 1 {

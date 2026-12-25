@@ -2,6 +2,7 @@ package rar
 
 import (
 	"encoding/binary"
+	"hash/crc32"
 	"io"
 	"math"
 	"slices"
@@ -125,6 +126,9 @@ func (w *Writer) keep15(e *entry, c *coder15) error {
 	modern := w.opts.Format >= RAR29 || r.version >= 29
 	comment, rest := c.first.comment, r.extra
 	rest = rest[len(comment):]
+	if comment != nil && c.first.fits() {
+		r.fit, rest = true, nil
+	}
 	if e.renamed() {
 		name, wide, err := copyName15(e.Name)
 		if err != nil {
@@ -136,7 +140,8 @@ func (w *Writer) keep15(e *entry, c *coder15) error {
 			r.flags |= file15Unicode
 		}
 	}
-	if e.retimed() {
+	// The record of the times cannot stay next to a new comment.
+	if e.retimed() || e.Comment != "" && r.flags&file15ExtTime != 0 {
 		mtime, ext, err := copyTimes15(&e.FileHeader, modern && comment == nil && e.Comment == "")
 		if err != nil {
 			return err
@@ -165,6 +170,7 @@ func (w *Writer) keep15(e *entry, c *coder15) error {
 	if e.Comment != "" {
 		comment = commentBlock15(e.Comment)
 		r.flags |= file15Comment
+		r.fit = true
 	}
 	r.extra = slices.Concat(comment, rest)
 	e.name = r.name
@@ -193,6 +199,23 @@ func (w *Writer) keep15(e *entry, c *coder15) error {
 		e.copied.trail15 = append(e.copied.trail15, s)
 	}
 	return nil
+}
+
+// fits tells whether a header with a comment ends in the bytes of fitSum15.
+func (f *file15) fits() bool {
+	n := len(f.head)
+	if f.flags&file15ExtTime != 0 || n < file15Size+fit15Size {
+		return false
+	}
+	end := file15Size + int(binary.LittleEndian.Uint16(f.head[26:]))
+	if f.flags&file15Large != 0 {
+		end += 8
+	}
+	if f.flags&file15Salt != 0 {
+		end += 8
+	}
+	return end+len(f.comment)+fit15Size == n &&
+		uint16(crc32.ChecksumIEEE(f.head[2:])) == binary.LittleEndian.Uint16(f.head)
 }
 
 // copyName15 gives a new name of a copy as rar writes it, with backslashes.

@@ -148,6 +148,8 @@ type parser15 struct {
 	first     bool // No encrypted header was read yet.
 	opts      *ReaderOptions
 	cache     *keyCache
+	// salt takes the place of the salt before an encrypted header, for a repair.
+	salt *[8]byte
 }
 
 // parseHead reads the parts that every header has, and checks its checksum. b
@@ -299,7 +301,11 @@ func (p *parser15) encryptedBlock(pos int64) (*block15, error) {
 	if err != nil {
 		return nil, err
 	}
-	cipher, err := p.cache.RAR30([]byte(p.opts.Password), (*[8]byte)(head))
+	salt := (*[8]byte)(head)
+	if p.salt != nil {
+		salt = p.salt
+	}
+	cipher, err := p.cache.RAR30([]byte(p.opts.Password), salt)
 	if err != nil {
 		return nil, cryptError(err)
 	}

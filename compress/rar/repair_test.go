@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"slices"
 	"testing"
+
+	"github.com/xo/magic/compress/rar/internal/recovery"
 )
 
 // repairBytes repairs an archive in memory.
@@ -56,12 +58,17 @@ var repairCases = []struct {
 	{"RAR20", WriterOptions{Format: RAR20, Level: 3, Recovery: 5}},
 	{"RAR29", WriterOptions{Format: RAR29, Level: 3, Recovery: 5}},
 	{"RAR29 encrypted", WriterOptions{Format: RAR29, Level: 1, Recovery: 5, Password: "x"}},
+	{"RAR29 headers", WriterOptions{Format: RAR29, Level: 1, Recovery: 5, Password: "x", EncryptHeaders: true}},
 	{"RAR50", WriterOptions{Format: RAR50, Level: 3, Recovery: 15}},
 	{"RAR50 large", WriterOptions{Format: RAR50, Level: 3, Recovery: 120}},
 	{"RAR50 encrypted", WriterOptions{Format: RAR50, Level: 1, Recovery: 15, Password: "x"}},
 	{"RAR50 headers", WriterOptions{Format: RAR50, Level: 1, Recovery: 15, Password: "x", EncryptHeaders: true}},
 	{"RAR20 program", WriterOptions{Format: RAR20, Level: 3, Recovery: 5, SFX: code(3000)}},
 	{"RAR29 program", WriterOptions{Format: RAR29, Level: 3, Recovery: 5, SFX: code(3000)}},
+	{
+		"RAR29 program headers",
+		WriterOptions{Format: RAR29, Level: 1, Recovery: 5, Password: "x", EncryptHeaders: true, SFX: code(3000)},
+	},
 	{"RAR50 program", WriterOptions{Format: RAR50, Level: 3, Recovery: 15, SFX: code(3000)}},
 	{
 		"RAR50 program headers",
@@ -121,6 +128,34 @@ func TestRepairRecord(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRepairMovedAndDamaged takes bytes away in one sector of RAR 2.0 to 4.x, and
+// damages another sector that has the same parity sector.
+func TestRepairMovedAndDamaged(t *testing.T) {
+	t.Parallel()
+	for _, o := range []WriterOptions{
+		{Format: RAR20, Level: 3, Recovery: 5},
+		{Format: RAR29, Level: 3, Recovery: 5},
+		{Format: RAR29, Level: 3, Recovery: 5, Password: "x", EncryptHeaders: true},
+	} {
+		whole := archive(t, &o, repairSamples())[0]
+		record := openArchive(t, [][]byte{whole}, o.Password).RecoveryOffset
+		parity := int(recovery.ParitySectors(record, o.Recovery))
+		last := int(record) / recovery.Sector
+		for _, moved := range []int{parity + 1, last / 2, last - 1} {
+			b := bytes.Clone(whole)
+			at := (moved-parity)*recovery.Sector + 400
+			for i := range 5 {
+				b[at+i] ^= 0x55
+			}
+			b = slices.Delete(b, moved*recovery.Sector+100, moved*recovery.Sector+170)
+			out, report, err := repairBytes(b, &RepairOptions{Password: o.Password})
+			if err != nil || !report.Verified || !bytes.Equal(out, whole) {
+				t.Errorf("%s %t, sector %d: expected the original archive, got: %+v and %v", formatName(o.Format), o.EncryptHeaders, moved, report, err)
+			}
+		}
 	}
 }
 
@@ -208,6 +243,8 @@ func TestRebuild(t *testing.T) {
 		{"RAR50", WriterOptions{Format: RAR50, Level: 3}},
 		{"RAR50 stored", WriterOptions{Format: RAR50, Store: true}},
 		{"RAR50 quick open", WriterOptions{Format: RAR50, Level: 1, QuickOpen: true}},
+		{"RAR29 headers", WriterOptions{Format: RAR29, Level: 3, Password: "x", EncryptHeaders: true}},
+		{"RAR29 program headers", WriterOptions{Format: RAR29, Level: 3, Password: "x", EncryptHeaders: true, SFX: code(3000)}},
 		{"RAR50 encrypted", WriterOptions{Format: RAR50, Level: 1, Password: "x"}},
 		{"RAR20 program", WriterOptions{Format: RAR20, Level: 3, SFX: code(3000)}},
 		{"RAR29 program", WriterOptions{Format: RAR29, Level: 3, SFX: code(3000)}},
@@ -217,6 +254,10 @@ func TestRebuild(t *testing.T) {
 			t.Parallel()
 			whole := archive(t, &test.options, files)[0]
 			at := bytes.Index(whole, []byte("second.txt"))
+			if test.options.EncryptHeaders {
+				f := openArchive(t, [][]byte{whole}, test.options.Password).Files[1]
+				at = len(test.options.SFX) + int(f.coder.(*coder15).first.start) + 30
+			}
 			for _, damage := range []struct {
 				name  string
 				apply func([]byte) []byte
@@ -286,6 +327,7 @@ func TestRebuildLarge(t *testing.T) {
 	files := []sample{{name: "first", data: data[:1<<20]}, {name: "second", data: data[1<<20:]}, {name: "third", data: words(5000)}}
 	for _, o := range []WriterOptions{
 		{Format: RAR29, Store: true},
+		{Format: RAR29, Store: true, Password: "x", EncryptHeaders: true},
 		{Format: RAR50, Store: true},
 		{Format: RAR50, Store: true, Password: "x", EncryptHeaders: true},
 	} {
@@ -303,26 +345,76 @@ func TestRebuildLarge(t *testing.T) {
 	}
 }
 
-// TestRepairHeaders rebuilds an archive of RAR 5 with encrypted headers, which
-// needs the password.
+// TestRepairHeaders rebuilds archives with encrypted headers, which needs the
+// password.
 func TestRepairHeaders(t *testing.T) {
 	t.Parallel()
 	files := repairSamples()
-	b := archive(t, &WriterOptions{Password: "x", EncryptHeaders: true}, files)[0]
-	b = b[:len(b)-1000]
-	out, report, err := repairBytes(b, &RepairOptions{Password: "x"})
-	if err != nil || !report.Rebuilt {
-		t.Fatalf("expected a rebuilt archive, got: %+v and %v", report, err)
+	for _, format := range []Format{RAR29, RAR50} {
+		t.Run(formatName(format), func(t *testing.T) {
+			t.Parallel()
+			b := archive(t, &WriterOptions{Format: format, Password: "x", EncryptHeaders: true}, files)[0]
+			b = b[:len(b)-1000]
+			out, report, err := repairBytes(b, &RepairOptions{Password: "x"})
+			if err != nil || !report.Rebuilt {
+				t.Fatalf("expected a rebuilt archive, got: %+v and %v", report, err)
+			}
+			good, err := goodFiles(out, "x", files)
+			if want := []string{"first", "second.txt", "third"}; err != nil || !slices.Equal(good, want) {
+				t.Errorf("expected %q, got: %q and %v", want, good, err)
+			}
+			if out, _, err := repairBytes(b, nil); !errors.Is(err, ErrPassword) || len(out) != 0 {
+				t.Errorf("expected %v and no output, got: %d bytes and %v", ErrPassword, len(out), err)
+			}
+			if out, _, err := repairBytes(b, &RepairOptions{Password: "y"}); !errors.Is(err, ErrWrongPassword) || len(out) != 0 {
+				t.Errorf("expected %v and no output, got: %d bytes and %v", ErrWrongPassword, len(out), err)
+			}
+		})
 	}
-	good, err := goodFiles(out, "x", files)
-	if want := []string{"first", "second.txt", "third"}; err != nil || !slices.Equal(good, want) {
-		t.Errorf("expected %q, got: %q and %v", want, good, err)
-	}
-	if out, _, err := repairBytes(b, nil); !errors.Is(err, ErrPassword) || len(out) != 0 {
-		t.Errorf("expected %v and no output, got: %d bytes and %v", ErrPassword, len(out), err)
-	}
-	if out, _, err := repairBytes(b, &RepairOptions{Password: "y"}); !errors.Is(err, ErrWrongPassword) || len(out) != 0 {
-		t.Errorf("expected %v and no output, got: %d bytes and %v", ErrWrongPassword, len(out), err)
+}
+
+// TestRepairSalts damages the salts before the encrypted headers of RAR 2.9 to
+// 4.x. Another header with the same salt tells what they were.
+func TestRepairSalts(t *testing.T) {
+	t.Parallel()
+	files := repairSamples()
+	whole := archive(t, &WriterOptions{Format: RAR29, Level: 1, Password: "x", EncryptHeaders: true}, files)[0]
+	second := int(openArchive(t, [][]byte{whole}, "x").Files[1].coder.(*coder15).first.start)
+	single := archive(t, &WriterOptions{Format: RAR29, Level: 1, Password: "x", EncryptHeaders: true}, files[:1])[0]
+	zeros := slices.Insert(bytes.Clone(whole), second, make([]byte, 1<<20)...)
+	for _, test := range []struct {
+		name string
+		data []byte
+		at   []int // The bytes to damage.
+		want int
+	}{
+		{"first", whole, []int{21}, 4},
+		{"second", whole, []int{second}, 4},
+		{"main header and second", whole, []int{12, second + 7}, 4},
+		{"zeros", zeros, nil, 4},
+		{"the only file", single, []int{21}, 1},
+		{"both ends", whole, []int{21, len(whole) - 20}, 0},
+	} {
+		b := bytes.Clone(test.data)
+		for _, at := range test.at {
+			b[at] ^= 0x40
+		}
+		out, report, err := repairBytes(b, &RepairOptions{Password: "x"})
+		if test.want == 0 {
+			// Without a salt, this looks like a wrong password.
+			if !errors.Is(err, ErrWrongPassword) {
+				t.Errorf("%s: expected %v, got: %v", test.name, ErrWrongPassword, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: expected no error, got: %v", test.name, err)
+			continue
+		}
+		good, err := goodFiles(out, "x", files)
+		if err != nil || len(good) != test.want || !report.Rebuilt || report.Format != RAR29 {
+			t.Errorf("%s: expected %d files, got: %q, %v and %+v", test.name, test.want, good, err, report)
+		}
 	}
 }
 
@@ -483,6 +575,16 @@ func TestRARLABRepair(t *testing.T) {
 				t.Errorf("%d %s: expected the original archive from rar, got another one", i, test.name)
 			}
 		}
+	})
+	t.Run("rar reads", func(t *testing.T) {
+		t.Parallel()
+		// rar makes no new archive if the headers are encrypted, but it reads one.
+		b := archive(t, &WriterOptions{Format: RAR29, Level: 1, Password: "x", EncryptHeaders: true}, files)[0]
+		out, report, err := repairBytes(b[:len(b)-1000], &RepairOptions{Password: "x"})
+		if err != nil || !report.Rebuilt {
+			t.Fatalf("expected a rebuilt archive, got: %+v and %v", report, err)
+		}
+		checkRAR(t, t.TempDir(), "a.rar", out, "x")
 	})
 	for _, flags := range [][]string{{"-rr15"}, {"-rr120"}, {"-rr15", "-hpx"}, {"-rr15", "-s", "-qo+"}, {"-rr15", "-m0"}} {
 		t.Run(fmt.Sprint(flags), func(t *testing.T) {

@@ -319,6 +319,7 @@ type Sectors struct {
 	// Short is another size that the protected bytes can have, or 0. The last
 	// sector was made again, and it ends in zeros or fills up with them.
 	Short  int64
+	looked bool // Sectors that moved were looked for.
 	padded [Sector]byte
 }
 
@@ -363,19 +364,32 @@ func (rec *SectorRecord) Locate(archive io.ReaderAt, size int64) (*Sectors, erro
 		s.Damaged++
 		crowded = true
 	}
-	if !crowded || rec.Sectors > maxSearched {
-		return s, nil
+	if crowded {
+		if err := s.look(); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+// look looks for the sectors that moved.
+func (s *Sectors) look() error {
+	if s.looked = true; s.rec.Sectors > maxSearched {
+		return nil
 	}
 	if err := s.search(); err != nil {
-		return nil, err
+		return err
+	}
+	if err := s.anchor(); err != nil {
+		return err
 	}
 	if err := s.settle(); err != nil {
-		return nil, err
+		return err
 	}
 	if s.Moved > 0 {
 		s.guess()
 	}
-	return s, nil
+	return nil
 }
 
 func tagOf(sector []byte) uint16 { return uint16(^crc32.ChecksumIEEE(sector)) }
@@ -468,6 +482,23 @@ func (s *Sectors) search() error {
 			}
 		}
 	}
+	// Between sectors that moved, the bytes at the old place of a sector can have
+	// its tag by chance.
+	for i := int64(1); i < count-1; i++ {
+		at := s.at[i-1] + Sector
+		if s.at[i] != i*Sector || s.at[i-1] < 0 || at == s.at[i] || s.at[i+1] != at+Sector {
+			continue
+		}
+		ok, err := s.holds(i, at)
+		if err != nil {
+			return err
+		}
+		if ok {
+			s.at[i] = lost
+			s.Damaged++
+			s.place(i, at)
+		}
+	}
 	// The neighbors of a sector can be too few for a run.
 	for i := int64(1); i < count; i++ {
 		if err := s.extend(i, i-1, Sector); err != nil {
@@ -492,6 +523,101 @@ func (s *Sectors) extend(i, neighbor, step int64) error {
 		s.place(i, s.at[neighbor]+step)
 	}
 	return err
+}
+
+// anchor looks for the last sectors before the header of the record, if a search
+// found none of them because they are too few for a run. The last sector can be
+// short, so there are 512 places for them.
+func (s *Sectors) anchor() error {
+	last := s.rec.Sectors - 1
+	if last < 1 || s.at[last] != lost || s.at[last-1] != lost {
+		return nil
+	}
+	first := max(last-2, 0)
+	var alone []int64 // The sizes of the last sector with which it alone is good.
+	for short := int64(1); short <= Sector; short++ {
+		var good []int64
+		for i := first; i <= last; i++ {
+			at, n := s.before(i, short), int64(Sector)
+			if i == last {
+				n = short
+			}
+			if at < 0 || at+n > s.total {
+				continue
+			}
+			clear(s.padded[n:])
+			if err := readAt(s.archive, s.padded[:n], at); err != nil {
+				return err
+			}
+			if tagOf(s.padded[:]) == s.tag(i) {
+				good = append(good, i)
+			}
+		}
+		if len(good) > 1 { // One tag can be chance.
+			for _, i := range good {
+				s.place(i, s.before(i, short))
+			}
+			return nil
+		}
+		if len(good) == 1 && good[0] == last {
+			alone = append(alone, short)
+		}
+	}
+	for _, short := range alone {
+		ok, err := s.fits(last-1, s.before(last-1, short))
+		if err != nil {
+			return err
+		}
+		if ok {
+			s.place(last, s.before(last, short))
+			return nil
+		}
+	}
+	return nil
+}
+
+// before gives where a sector is, going by the header of the record, if the last
+// sector has some size.
+func (s *Sectors) before(i, short int64) int64 {
+	return s.rec.Header - short - (s.rec.Sectors-1-i)*Sector
+}
+
+// fits tells whether a sector is good that starts after the one before it, and
+// ends where a sector at the offset high does. The parity gives what is missing.
+func (s *Sectors) fits(i, high int64) (bool, error) {
+	parity := s.rec.Parity
+	place := s.rec.Sectors*tagSize + i%parity*Sector
+	if parity == 1 || i < 1 || s.at[i-1] < 0 || high < 0 || place+Sector > s.rec.Data.Size {
+		return false, nil
+	}
+	low := s.at[i-1] + Sector
+	other, b := make([]byte, Sector), make([]byte, Sector)
+	if err := readAt(s.rec.Data.R, other, place); err != nil {
+		return false, err
+	}
+	// Only the last sector is after this one, and it has another parity sector.
+	for j := i % parity; j < i; j += parity {
+		at := s.raw(j)
+		if at+Sector > s.total {
+			return false, nil
+		}
+		if err := readAt(s.archive, b, at); err != nil {
+			return false, err
+		}
+		subtle.XORBytes(other, other, b)
+	}
+	ways := make([][]byte, 0, 2)
+	for _, at := range []int64{low, high} {
+		if at+Sector > s.total {
+			return false, nil
+		}
+		b := make([]byte, Sector)
+		if err := readAt(s.archive, b, at); err != nil {
+			return false, err
+		}
+		ways = append(ways, b)
+	}
+	return tagOf(join(ways, other, low-high)) == s.tag(i), nil
 }
 
 // settle finds where the protected bytes ended before some moved. The header of
@@ -537,11 +663,26 @@ func (s *Sectors) End() int64 {
 
 // Solve makes each sector that is not there, if every other sector with the same
 // parity sector is. If two are not, it can still tell them apart when the damage
-// of one ends before that of the other starts, as rar does. The parity sector
+// of one ends before that of the other starts, as rar does, or when bytes went
+// missing in one and the other is damaged in another place. The parity sector
 // can be the damaged one of the two. The function create
 // gives the storage for them, of some size. Solve leaves the others, so look at
 // Missing.
 func (s *Sectors) Solve(create func(size int64) (Storage, error)) error {
+	size := s.Size
+	if err := s.solve(create); err != nil || s.Missing() == 0 || s.looked {
+		return err
+	}
+	// Each parity sector had one sector to make, but one of the parity sectors is
+	// damaged too. The sectors that moved leave less to make.
+	s.Size, s.Short, s.Solved, s.slots = size, 0, 0, nil
+	if err := s.look(); err != nil {
+		return err
+	}
+	return s.solve(create)
+}
+
+func (s *Sectors) solve(create func(size int64) (Storage, error)) error {
 	if s.Missing() == 0 {
 		return nil
 	}
@@ -677,7 +818,64 @@ func (s *Sectors) split(i, j int64, sum []byte) (first, second []byte, err error
 			}
 		}
 	}
-	return nil, nil, nil
+	if first, second = s.seam(i, j, firsts, seconds, sum); first == nil {
+		second, first = s.seam(j, i, seconds, firsts, sum)
+	}
+	return first, second, nil
+}
+
+// seam makes two sectors from their sum if bytes went missing inside the first
+// one, or came in there, and the second one is damaged in another place. It gives
+// nil if the tags do not fit.
+func (s *Sectors) seam(i, j int64, firsts, seconds [][]byte, sum []byte) (first, second []byte) {
+	if len(firsts) != 2 {
+		return nil, nil
+	}
+	other, b := make([]byte, Sector), make([]byte, Sector)
+	for _, way := range seconds {
+		subtle.XORBytes(other, way, sum)
+		a := join(firsts, other, s.gap(i))
+		subtle.XORBytes(b, a, sum)
+		if tagOf(a) == s.tag(i) && tagOf(b) == s.tag(j) {
+			return a, b
+		}
+	}
+	return nil, nil
+}
+
+// gap gives how many bytes went missing inside a sector whose neighbors are not.
+func (s *Sectors) gap(i int64) int64 { return s.raw(i) - (s.at[i+1] - Sector) }
+
+// join makes a sector that bytes went missing from, or came in to. ways are the
+// two ways to read it: its start is good in the first one, and its end in the
+// second one. The bytes that are missing between them come from other, which is
+// the sector with some damage. The best cut has the fewest bytes that differ from
+// other.
+func join(ways [][]byte, other []byte, gap int64) []byte {
+	low, high := ways[0], ways[1]
+	missing := int(min(max(gap, 0), Sector))
+	differ := 0
+	for at := missing; at < Sector; at++ {
+		if high[at] != other[at] {
+			differ++
+		}
+	}
+	cut, fewest := 0, differ
+	for at := 0; at+missing < Sector; at++ {
+		if low[at] != other[at] {
+			differ++
+		}
+		if high[at+missing] != other[at+missing] {
+			differ--
+		}
+		if differ < fewest {
+			cut, fewest = at+1, differ
+		}
+	}
+	b := bytes.Clone(other)
+	copy(b[:cut], low)
+	copy(b[cut+missing:], high[cut+missing:])
+	return b
 }
 
 // mend makes a sector whose parity sector or tag is damaged too, from what the
@@ -686,6 +884,11 @@ func (s *Sectors) mend(i int64, sum []byte) ([]byte, error) {
 	ways, err := s.damaged(i)
 	if err != nil {
 		return nil, err
+	}
+	if len(ways) == 2 {
+		if b := join(ways, sum, s.gap(i)); tagOf(b) == s.tag(i) {
+			return b, nil
+		}
 	}
 	wrong, parity := make([]byte, Sector), make([]byte, Sector)
 	for _, b := range ways {

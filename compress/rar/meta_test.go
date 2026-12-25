@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -362,6 +364,11 @@ func TestRARLABMetadata(t *testing.T) {
 		dir := t.TempDir()
 		writeFile(t, dir, "own.rar", archive(t, &WriterOptions{Format: RAR29, Store: true}, sampleFiles()[1:3])[0])
 		writeFile(t, dir, name, []byte("some data"))
+		// The file is older than the run of rar.
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(filepath.Join(dir, name), old, old); err != nil {
+			t.Fatalf("expected no error, got: %v", err)
+		}
 		runRAR(t, dir, "a", "-m0", "-ow", "own.rar", name)
 		own := loadFile(t, dir, "own.rar")
 		p := parser15{source: source{r: bytes.NewReader(own), size: int64(len(own))}, opts: new(ReaderOptions)}
@@ -395,6 +402,11 @@ func TestRARLABMetadata(t *testing.T) {
 		block := bytes.Clone(own[f.start : owner.start+int64(len(owner.head))])
 		block[24] = 29 // rar gives a stored file version 20, and rars 29.
 		sum15(block, len(f.head))
+		// rar gives the block of the owner the time of its run, and the Writer
+		// the time of the file.
+		head := block[owner.start-f.start:]
+		copy(head[20:24], block[20:24])
+		sum15(head, len(owner.head))
 		if !bytes.Contains(m.bytes()[0], block) {
 			t.Errorf("expected the blocks %x, got: %x", block, m.bytes()[0])
 		}

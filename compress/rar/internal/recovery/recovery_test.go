@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -555,6 +556,109 @@ func TestMovedSectors(t *testing.T) {
 			continue
 		}
 		if !bytes.Equal(got, data) {
+			t.Errorf("%s: expected the data before the damage, got: %+v", test.name, s.Pieces)
+		}
+	}
+}
+
+// TestTagByChance holds that a sector that moved is found although the bytes at its
+// old place have its tag by chance.
+func TestTagByChance(t *testing.T) {
+	t.Parallel()
+	const size, gone, sector = 40 * Sector, 100, 20
+	data := sample(size, 31)
+	// After the first bytes go missing, the old place of the sector holds the
+	// start of the next one too. Change that until the tags are the same.
+	place := data[sector*Sector+gone:][:Sector]
+	free := data[(sector+1)*Sector:][:3]
+	want := tagOf(data[sector*Sector:][:Sector])
+	for n := uint32(0); tagOf(place) != want; n++ {
+		if n == 1<<24 {
+			t.Fatal("expected the same tag, got: none")
+		}
+		free[0], free[1], free[2] = byte(n), byte(n>>8), byte(n>>16)
+	}
+	var record bytes.Buffer
+	if _, err := EncodeRecord3(&record, bytes.NewReader(data), size, 5, EncodeOptions{}); err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	b := slices.Delete(bytes.Clone(data), 1000, 1000+gone)
+	rec := &SectorRecord{Header: int64(len(b)), Sectors: sectorsOf(size), Parity: 5, Data: volume(record.Bytes())}
+	s, err := rec.Locate(bytes.NewReader(b), int64(len(b)))
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	if err := s.Solve(inMemory); err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	got := make([]byte, s.Size)
+	if err := readAt(s, got, 0); err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	if s.Missing() != 0 || !bytes.Equal(got, data) {
+		t.Errorf("expected the data before the damage, got: %+v", s.Pieces)
+	}
+}
+
+// TestMovedAndDamagedSectors takes bytes away from one sector, or adds some, and
+// damages another sector with the same parity sector, or that one itself.
+func TestMovedAndDamagedSectors(t *testing.T) {
+	t.Parallel()
+	const (
+		size   = 40*Sector + 300
+		parity = 5
+	)
+	data := sample(size, 21)
+	var record bytes.Buffer
+	if _, err := EncodeRecord3(&record, bytes.NewReader(data), size, parity, EncodeOptions{}); err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	for _, test := range []struct {
+		name        string
+		at, out, in int
+		damage      int // Where 8 bytes of the data are damaged.
+		record      int // Where 8 bytes of a parity sector are damaged, if not 0.
+		missing     int64
+	}{
+		{name: "damage before the cut", at: 12*Sector + 200, out: 50, damage: 22*Sector + 90},
+		{name: "damage after the cut", at: 12*Sector + 200, out: 50, damage: 22*Sector + 400},
+		{name: "damage in an earlier sector", at: 22*Sector + 200, out: 50, damage: 2*Sector + 300},
+		{name: "damage in what is missing", at: 12*Sector + 200, out: 50, damage: 22*Sector + 210, missing: 2},
+		{name: "bytes came in", at: 12*Sector + 200, in: 90, damage: 22*Sector + 90},
+		{name: "damaged parity", at: 12*Sector + 200, out: 50, record: 2*Sector + 400},
+		{name: "damaged parity and bytes that came in", at: 12*Sector + 200, in: 50, record: 2*Sector + 100},
+		{name: "two sectors at the end", at: 38*Sector + 100, out: 60, damage: 28*Sector + 300},
+		{name: "one sector at the end", at: 39*Sector + 100, out: 60, damage: 29*Sector + 300},
+		{name: "one sector at the end and bytes that came in", at: 39*Sector + 100, in: 600, damage: 29*Sector + 300},
+		{name: "damaged parity at the end", at: 38*Sector + 100, out: 60, record: 3*Sector + 300},
+	} {
+		b, rec := bytes.Clone(data), bytes.Clone(record.Bytes())
+		for i := range 8 {
+			if test.record != 0 {
+				rec[sectorsOf(size)*tagSize+int64(test.record+i)] ^= 0x55
+			} else {
+				b[test.damage+i] ^= 0x55
+			}
+		}
+		b = bytes.Join([][]byte{b[:test.at], sample(test.in, 3), b[test.at+test.out:]}, nil)
+		r := &SectorRecord{Header: int64(len(b)), Sectors: sectorsOf(size), Parity: parity, Data: volume(rec)}
+		b = append(b, sample(2000, 4)...)
+		s, err := r.Locate(bytes.NewReader(b), int64(len(b)))
+		if err != nil {
+			t.Fatalf("%s: expected no error, got: %v", test.name, err)
+		}
+		if err := s.Solve(inMemory); err != nil {
+			t.Fatalf("%s: expected no error, got: %v", test.name, err)
+		}
+		if s.Missing() != test.missing {
+			t.Errorf("%s: expected %d missing sectors, got: %+v", test.name, test.missing, s.Pieces)
+			continue
+		}
+		got := make([]byte, s.Size)
+		if err := readAt(s, got, 0); err != nil {
+			t.Fatalf("%s: expected no error, got: %v", test.name, err)
+		}
+		if test.missing == 0 && !bytes.Equal(got, data) {
 			t.Errorf("%s: expected the data before the damage, got: %+v", test.name, s.Pieces)
 		}
 	}

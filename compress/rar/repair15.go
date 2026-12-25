@@ -13,6 +13,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"slices"
 
 	"github.com/xo/magic/compress/rar/internal/recovery"
 )
@@ -25,8 +26,18 @@ func (p *repairer) parser15(r io.ReaderAt, size, start int64) *parser15 {
 func (p *repairer) repair15(start int64) (*image, error) {
 	x := p.parser15(p.r, p.size, start)
 	v, err := x.parse()
-	if err != nil && !ownError(err) || errors.Is(err, ErrPassword) || errors.Is(err, ErrWrongPassword) {
+	if err != nil && !ownError(err) || errors.Is(err, ErrPassword) {
 		return nil, err
+	}
+	if errors.Is(err, ErrWrongPassword) {
+		// The first header can be damaged instead. Then another one is good.
+		salts, e := p.unlock15(x)
+		if e != nil {
+			return nil, e
+		}
+		if len(salts) == 0 {
+			return nil, err
+		}
 	}
 	readable := err == nil
 	clean := readable && !v.cut
@@ -36,8 +47,8 @@ func (p *repairer) repair15(start int64) (*image, error) {
 	var places []int64
 	if v != nil && v.recovery > 0 {
 		places = []int64{v.recovery}
-	} else if !clean && !x.encrypted {
-		if places, err = p.findRecords15(start); err != nil {
+	} else if !clean {
+		if places, err = p.findRecords15(x); err != nil {
 			return nil, err
 		}
 	}
@@ -63,15 +74,34 @@ func (p *repairer) repair15(start int64) (*image, error) {
 		}
 	}
 	p.found = found
-	// Without its headers, nothing can be read of an archive that encrypts them.
-	return p.choose(partial, start, clean || x.encrypted && readable, p.rebuild15)
+	return p.choose(partial, start, clean, p.rebuild15)
 }
 
-// findRecords15 looks for the headers of recovery records by their marks, and
-// gives the last ones. An archive that holds others has its own record at its
-// end.
-func (p *repairer) findRecords15(start int64) ([]int64, error) {
-	x := p.parser15(p.r, p.size, start)
+// findRecords15 looks for the headers of recovery records, and gives the last
+// ones. An archive that holds others has its own record at its end. If the
+// headers are encrypted, x can read them after the call.
+func (p *repairer) findRecords15(x *parser15) ([]int64, error) {
+	var found []int64
+	var err error
+	if !x.encrypted {
+		if found, err = p.findMarks15(x); err != nil {
+			return nil, err
+		}
+	}
+	if len(found) == 0 && p.opts.Password != "" {
+		if found, err = p.findSealed15(x); err != nil {
+			return nil, err
+		}
+	}
+	var last []int64
+	for i := len(found) - 1; i >= 0 && len(last) < maxRecords; i-- {
+		last = append(last, found[i])
+	}
+	return last, nil
+}
+
+// findMarks15 looks for the headers of recovery records by their marks.
+func (p *repairer) findMarks15(x *parser15) ([]int64, error) {
 	var found []int64
 	const mark, before = "Protect", 50 // The most of a header before the mark.
 	var w window
@@ -92,7 +122,7 @@ func (p *repairer) findRecords15(start int64) ([]int64, error) {
 		for pos := max(at-before, 0); pos <= at-18; pos++ {
 			b, err := x.block(pos)
 			if err == nil && (b.kind == head15Protect || b.kind == head15NewSub) {
-				found = append(found, start+pos)
+				found = append(found, x.sfx+pos)
 				break
 			}
 			if err != nil && !ownError(err) {
@@ -101,11 +131,69 @@ func (p *repairer) findRecords15(start int64) ([]int64, error) {
 		}
 		at++
 	}
-	var last []int64
-	for i := len(found) - 1; i >= 0 && len(last) < maxRecords; i-- {
-		last = append(last, found[i])
+	return found, nil
+}
+
+// findSealed15 looks for the encrypted headers of recovery records.
+func (p *repairer) findSealed15(x *parser15) ([]int64, error) {
+	salts, err := p.unlock15(x)
+	if err != nil {
+		return nil, err
 	}
-	return last, nil
+	var found []int64
+	c := &scanner15{p: x, budget: maxScan(x.size), salts: salts}
+	for pos := int64(0); len(salts) > 0; pos++ {
+		b, err := c.next(pos, false)
+		if err != nil {
+			return nil, err
+		}
+		if b == nil {
+			break
+		}
+		pos = b.start
+		if f, err := parseFile15(b); err == nil && b.kind == head15NewSub && f.name == "RR" {
+			found = append(found, x.sfx+pos)
+		}
+	}
+	return found, nil
+}
+
+// unlock15 gives the salts that open encrypted headers of an archive with the
+// password, or none. The parser reads such headers after that. RAR puts one salt
+// before each header of an archive. If the first header is damaged, the salt of
+// the end header is the same one.
+func (p *repairer) unlock15(x *parser15) ([][8]byte, error) {
+	y := *x
+	y.encrypted, y.first = true, false
+	var salts [][8]byte
+	for _, at := range []int64{int64(len(sig15)) + main15Size, x.size - 24} {
+		if at < 0 || at+24 > x.size {
+			continue
+		}
+		b, err := x.read(at, 8)
+		if err != nil {
+			return nil, err
+		}
+		salt := [8]byte(b)
+		if slices.Contains(salts, salt) {
+			continue
+		}
+		c := &scanner15{p: &y, budget: maxScan(x.size), salts: [][8]byte{salt}}
+		h, err := c.check(at, true) // The end header counts too.
+		if h == nil && err == nil {
+			h, err = c.next(0, false)
+		}
+		if err != nil && !repairFault(err) {
+			return nil, err
+		}
+		if h != nil {
+			salts = append(salts, salt)
+		}
+	}
+	if len(salts) > 0 {
+		x.encrypted, x.first = true, false
+	}
+	return salts, nil
 }
 
 // sectorRecord reads the recovery record whose header is at an offset of the file.
@@ -192,7 +280,9 @@ func (p *repairer) apply15(x *parser15, start, at int64) (*image, int64, error) 
 	// put there.
 	base := start
 	if start > 0 {
-		whole, at, err := p.locate15(p.parser15(p.r, p.size, 0), at)
+		y := p.parser15(p.r, p.size, 0)
+		y.encrypted = x.encrypted
+		whole, at, err := p.locate15(y, at)
 		if err != nil && !repairFault(err) {
 			return nil, 0, err
 		}
@@ -271,6 +361,10 @@ type scanner15 struct {
 	p      *parser15
 	budget int64
 	window
+	// salts are the salts to look for, if the headers are encrypted. last is the
+	// last place that had one of them and held no header.
+	salts [][8]byte
+	last  [24]byte
 }
 
 // next gives the first good header of a file or a service from an offset on, or
@@ -287,6 +381,9 @@ func (s *scanner15) next(pos int64, aligned bool) (*block15, error) {
 
 // check gives the header at an offset, or nil if none is good there.
 func (s *scanner15) check(pos int64, aligned bool) (*block15, error) {
+	if s.p.encrypted {
+		return s.checkSealed(pos, aligned)
+	}
 	head, err := s.load(&s.p.source, pos, 32)
 	if err != nil {
 		return nil, err
@@ -298,14 +395,7 @@ func (s *scanner15) check(pos int64, aligned bool) (*block15, error) {
 	if size < 7 || pos+size > s.p.size {
 		return nil, nil
 	}
-	// The checksum of a header has 16 bits, so look at its fields too.
-	// The versions of the packers go up to 36.
-	likely := len(head) == 32 && size >= 32 && (head[2] == head15File || head[2] == head15NewSub) &&
-		head[4]&(long15>>8) != 0 && head[24] <= 50 && head[25] >= 0x30 && head[25] <= 0x35
-	if likely {
-		name := int64(binary.LittleEndian.Uint16(head[26:]))
-		likely = name != 0 && 32+name <= size
-	}
+	likely := len(head) == 32 && likely15(head, size)
 	if !likely && !(aligned && head[2] > head15Mark && head[2] <= head15End) {
 		return nil, nil
 	}
@@ -323,6 +413,83 @@ func (s *scanner15) check(pos int64, aligned bool) (*block15, error) {
 		return nil, err
 	}
 	return nil, nil
+}
+
+// likely15 looks at the first 32 bytes of a header of some size, and tells
+// whether it can be the header of a file or a service. The checksum of a header
+// has only 16 bits. The versions of the packers go up to 36.
+func likely15(head []byte, size int64) bool {
+	if size < 32 || head[2] != head15File && head[2] != head15NewSub || head[4]&(long15>>8) == 0 ||
+		head[24] > 50 || head[25] < 0x30 || head[25] > 0x35 {
+		return false
+	}
+	name := int64(binary.LittleEndian.Uint16(head[26:]))
+	return name != 0 && 32+name <= size
+}
+
+// checkSealed gives the encrypted header at an offset, or nil if none is good
+// there. If aligned is true, the header can have another salt, or a damaged one.
+func (s *scanner15) checkSealed(pos int64, aligned bool) (*block15, error) {
+	raw, err := s.load(&s.p.source, pos, 24)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) < 24 {
+		return nil, nil
+	}
+	start := [24]byte(raw)
+	own := [8]byte(raw)
+	salts := []([8]byte){own}
+	if known := slices.Contains(s.salts, own); aligned && !known {
+		salts = append(salts, s.salts...)
+	} else if !aligned && (!known || start == s.last) {
+		return nil, nil
+	}
+	for _, salt := range salts {
+		b, err := s.open(pos, start, &salt, aligned)
+		if b != nil || err != nil {
+			return b, err
+		}
+	}
+	s.last = start
+	return nil, nil
+}
+
+// open gives the header at an offset with a salt, or nil if it is not good. start
+// holds its first bytes.
+func (s *scanner15) open(pos int64, start [24]byte, salt *[8]byte, aligned bool) (*block15, error) {
+	cipher, err := s.p.cache.RAR30([]byte(s.p.opts.Password), salt)
+	if err != nil {
+		return nil, cryptError(err)
+	}
+	head := start[8:]
+	if err := cipher.Decrypt(head); err != nil {
+		return nil, cryptError(err)
+	}
+	size := int64(binary.LittleEndian.Uint16(head[5:]))
+	file := head[2] == head15File || head[2] == head15NewSub
+	if size < 7 || pos+8+size > s.p.size || !file && !(aligned && head[2] > head15Mark && head[2] <= head15End) {
+		return nil, nil
+	}
+	if s.budget -= size; s.budget < 0 {
+		return nil, fault(ErrRepair, "too much data looks like a header")
+	}
+	s.p.salt = salt
+	b, err := s.p.block(pos)
+	s.p.salt = nil
+	if err == nil && file {
+		_, err = parseFile15(b)
+	}
+	if err != nil {
+		if ownError(err) {
+			err = nil
+		}
+		return nil, err
+	}
+	if !b.checked() || file && !likely15(b.head, int64(len(b.head))) {
+		return nil, nil
+	}
+	return b, nil
 }
 
 // after gives the offset to go on from after a block whose data starts and ends
@@ -349,7 +516,8 @@ func (s *scanner15) after(off, next int64) (int64, error) {
 
 // rebuild15 makes an archive from the good headers of another, which starts at an
 // offset. As rar does, it keeps the files alone, without comments, without an end
-// header, and with their times in whole seconds.
+// header, and with their times in whole seconds. rar makes no such archive if the
+// headers are encrypted. Here they stay encrypted, with the salt that they had.
 func (p *repairer) rebuild15(in *image, start int64) (*image, error) {
 	x := p.parser15(in, in.size, start)
 	c := &scanner15{p: x, budget: maxScan(in.size)}
@@ -361,12 +529,32 @@ func (p *repairer) rebuild15(in *image, start int64) (*image, error) {
 		return nil, err
 	}
 	pos := int64(len(sig15))
-	if err == nil && b.kind == head15Main && len(b.head) >= main15Size {
-		if b.flags&main15Password != 0 {
-			return nil, fault(ErrRepair, "the headers are encrypted")
-		}
+	whole := err == nil && b.kind == head15Main && len(b.head) >= main15Size
+	if whole {
+		x.encrypted = b.flags&main15Password != 0
 		flags = b.flags &^ (main15Comment | main15EncryptVer)
 		pos += int64(len(b.head))
+	}
+	// If the main header is damaged, only the other headers can tell whether they
+	// are encrypted.
+	var crypt crypter15
+	if x.encrypted || !whole && p.opts.Password != "" {
+		if c.salts, err = p.unlock15(x); err != nil {
+			return nil, err
+		}
+		if len(c.salts) == 0 && x.encrypted {
+			return nil, fault(ErrRepair, "no encrypted header is good")
+		}
+	}
+	if x.encrypted {
+		if !whole {
+			pos += main15Size
+		}
+		flags |= main15Password
+		crypt.headerSalt = c.salts[0]
+		if crypt.header, err = p.cache.RAR30([]byte(p.opts.Password), &crypt.headerSalt); err != nil {
+			return nil, cryptError(err)
+		}
 	}
 	out.addBytes(append([]byte(sig15), mainHeader15(flags)...))
 	files := false
@@ -385,13 +573,13 @@ func (p *repairer) rebuild15(in *image, start int64) (*image, error) {
 				return nil, err
 			}
 			size := int64(min(f.packed, 1<<62))
-			f.off = start + b.start + int64(len(b.head))
-			next = b.start + int64(len(b.head)) + size
+			next += size - b.add
+			f.off = start + next - size
 		}
 		if b.kind == head15Protect || f != nil && b.kind == head15NewSub && f.name == "RR" {
 			p.report.RecordLost = true
 		}
-		if pos, err = c.after(b.start+int64(len(b.head)), next); err != nil {
+		if pos, err = c.after(b.start+b.total-b.add, next); err != nil {
 			return nil, err
 		}
 		if next > x.size {
@@ -399,19 +587,25 @@ func (p *repairer) rebuild15(in *image, start int64) (*image, error) {
 		}
 		if b.kind == head15File {
 			files = true
-			out.addBytes(plainHeader15(f))
+			head, err := crypt.seal(plainHeader15(f))
+			if err != nil {
+				return nil, cryptError(err)
+			}
+			out.addBytes(head)
 			out.addInput(in, f.off, int64(f.packed))
 		}
 	}
 	if !files {
 		return nil, fault(ErrRepair, "no file has a good header")
 	}
-	if _, err := p.open(out); err != nil {
+	r, err := p.open(out)
+	if err != nil {
 		if repairFault(err) {
 			err = &faultError{kind: ErrRepair, err: err}
 		}
 		return nil, err
 	}
+	p.report.Format = r.Format
 	return out, nil
 }
 

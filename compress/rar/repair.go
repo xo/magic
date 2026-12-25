@@ -85,8 +85,7 @@ type RepairReport struct {
 // Repair returns ErrRepair if nothing can be saved, and ErrUnsupported for RAR
 // 1.3. After an error of the archive, nothing was written to w. An archive with
 // encrypted headers needs the password, except to repair damaged data of RAR 5
-// with a recovery record. Only RAR 5 can make such an archive again from its
-// headers.
+// with a recovery record.
 func Repair(w io.Writer, r io.ReaderAt, size int64, opts *RepairOptions) (*RepairReport, error) {
 	p := &repairer{input: r, r: r, size: size, scratch: scratch{store: opts.storage()}}
 	if opts != nil {
@@ -149,7 +148,7 @@ func (p *repairer) repair() (*image, error) {
 		} else if err != nil {
 			// The version is not known, but a recovery record can tell.
 			format, start, p.unsure = RAR50, 0, true
-			places, err := p.findRecords15(0)
+			places, err := p.findRecords15(x15)
 			if err != nil {
 				return nil, err
 			}

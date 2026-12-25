@@ -4,7 +4,7 @@
 // This file translates the archive writer of src/rar15_40/write.rs, and
 // src/rar15_40/write/recovery.rs, of the crate rars, at the commit that
 // docs/upstream/upstreams.tsv names (D74), and changes it: it locks archives
-// (D75).
+// (D75), and it writes headers with comments that rar accepts (D76).
 
 package rar
 
@@ -13,6 +13,7 @@ import (
 	"hash/crc32"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +35,7 @@ const (
 	// maxComment15 is the longest comment. Its header has a field of 16 bits
 	// for the size.
 	maxComment15 = math.MaxUint16 - comment15Size
+	fit15Size    = 3 // The bytes that fitSum15 sets.
 )
 
 // packFormat gives the format for the packer.
@@ -179,6 +181,7 @@ type record15 struct {
 	large            bool   // The sizes take 64 bits even if they fit in 32.
 	kept             bool   // The header is that of a copy, with its version.
 	version          byte
+	fit              bool // The header ends in the bytes of fitSum15.
 }
 
 var errLarge15 = fault(ErrOption, "a file is too large for the format")
@@ -223,6 +226,9 @@ func (r *record15) image() ([]byte, error) {
 		flags |= file15Salt
 		size += len(r.salt)
 	}
+	if r.fit {
+		size += fit15Size
+	}
 	if size > math.MaxUint16 {
 		return nil, fault(ErrOption, "a name and its comment are too long for a header")
 	}
@@ -254,8 +260,38 @@ func (r *record15) image() ([]byte, error) {
 		end = len(b) // The checksum does not cover the comment.
 	}
 	b = append(b, r.extra...)
+	if r.fit {
+		b = append(b, make([]byte, fit15Size)...)
+		fitSum15(b, end)
+	}
 	sum15(b, end)
 	return b, nil
+}
+
+// fitSum15 sets the last bytes of a header so that the checksum of its first end
+// bytes is that of the whole header too. The checksum of a file header leaves
+// out the comment, but rar 7.30 also counts an error if that of the whole header
+// does not match, even in an archive of RAR 2.02. A reader passes over bytes that
+// it does not know at the end of a header.
+func fitSum15(b []byte, end int) {
+	table := crc32.IEEETable
+	at := len(b) - fit15Size
+	want, before := uint16(crc32.ChecksumIEEE(b[2:end])), crc32.ChecksumIEEE(b[2:at])
+	for first := range 256 { // One of 0 and 2 always works.
+		state := crc32.Update(before, table, []byte{byte(first)})
+		var last [256]uint16
+		for i := range last {
+			last[i] = uint16(crc32.Update(state, table, []byte{0, byte(i)}))
+		}
+		for i := range last {
+			// The bytes change the checksum apart from each other.
+			need := uint16(crc32.Update(state, table, []byte{byte(i), 0})) ^ last[0] ^ want
+			if j := slices.Index(last[:], need); j >= 0 {
+				b[at], b[at+1], b[at+2] = byte(first), byte(i), byte(j)
+				return
+			}
+		}
+	}
 }
 
 // head15 starts a header. The checksum comes last, with sum15.
@@ -474,7 +510,7 @@ func (a *archive15) record(i int, r pack.Result) *record15 {
 	}
 	if e.Comment != "" {
 		m.flags |= file15Comment
-		m.extra = commentBlock15(e.Comment)
+		m.extra, m.fit = commentBlock15(e.Comment), true
 	}
 	a.recordMeta(e, m)
 	return m

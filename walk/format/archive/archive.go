@@ -62,12 +62,16 @@ type writer struct {
 	wrote   bool // at least one member was written
 	stopped bool // a write reached the limit of the output
 
-	sevenZip bool // binwalk-ng extracts the format with 7z, which names the files
+	sevenZip bool   // binwalk-ng extracts the format with 7z, which names the files
+	noName   string // the name of a file that has none, when it is not ""
 }
 
 // write writes m. A member that cannot be written, such as one whose path
 // exists, is skipped, as tar and 7zz report it and go on.
 func (w *writer) write(m member) {
+	if m.name == "" && !m.mode.IsDir() {
+		m.name = w.noName
+	}
 	if w.sevenZip {
 		m.name = binwalk.SevenZipPath(m.name, m.mode.IsDir())
 	} else {
@@ -100,7 +104,11 @@ func (w *writer) write(m member) {
 		return
 	}
 	w.wrote = true
-	if m.mode.IsRegular() && m.mode&0o111 != 0 {
+	exec := fs.FileMode(0o111)
+	if w.sevenZip {
+		exec = 0o001 // binwalk-ng reports the bit for others of the file of 7z
+	}
+	if m.mode.IsRegular() && m.mode&exec != 0 {
 		w.out.MakeExecutable(m.name)
 	}
 }

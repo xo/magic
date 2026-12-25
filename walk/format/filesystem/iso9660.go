@@ -224,6 +224,12 @@ func openISO(img []byte) (a *isoArchive, ok bool) {
 				bootCatalog = int(binary.LittleEndian.Uint32(d[71:]))
 			}
 		case 1, 2:
+			// 7z checks the numbers, the dates and the root of every volume, also of one
+			// that it does not use.
+			if !bytes.Equal(d[72:80], make([]byte, 8)) || !isoSameOrders(d[80:88]) || !isoSameOrders(d[132:140]) || !isoDates(d) {
+				return nil, false
+			}
+			a.record(d[156:190])
 			esc := d[88:91]
 			v := volume{
 				root:  d[156:190],
@@ -233,6 +239,8 @@ func openISO(img []byte) (a *isoArchive, ok bool) {
 			v.joliet = typ == 2 && d[7]&1 == 0 && esc[0] == 0x25 && esc[1] == 0x2F &&
 				(esc[2] == 0x40 || esc[2] == 0x43 || esc[2] == 0x45)
 			vols = append(vols, v)
+		default:
+			return nil, false
 		}
 	}
 	if len(vols) == 0 {
@@ -283,11 +291,10 @@ func (a *isoArchive) record(r []byte) *isoRecord {
 		panic(isoError{})
 	}
 	both := func(off int) int {
-		le, be := binary.LittleEndian.Uint32(r[off:]), binary.BigEndian.Uint32(r[off+4:])
-		if le != be {
+		if !isoSameOrders(r[off:]) {
 			panic(isoError{})
 		}
-		return int(le)
+		return int(binary.LittleEndian.Uint32(r[off:]))
 	}
 	rec := &isoRecord{extent: both(2), size: both(10), flags: r[25]}
 	idLen := int(r[32])
@@ -298,6 +305,27 @@ func (a *isoArchive) record(r []byte) *isoRecord {
 	rec.fileID = r[fixed : fixed+idLen]
 	rec.systemUse = r[fixed+idLen+pad:]
 	return rec
+}
+
+// isoSameOrders reports whether the two numbers of 4 bytes at the start of b,
+// the first in little-endian and the second in big-endian order, are the same.
+func isoSameOrders(b []byte) bool {
+	return binary.LittleEndian.Uint32(b) == binary.BigEndian.Uint32(b[4:])
+}
+
+// isoDates reports whether 7z accepts the four dates of the volume descriptor
+// d. Each has 16 digits, and one more byte that 7z does not check. A date that
+// is not set can hold spaces or zeros.
+func isoDates(d []byte) bool {
+	const dates, size = 813, 17
+	for i := range 4 {
+		for _, c := range d[dates+size*i:][:size-1] {
+			if (c < '0' || c > '9') && c != ' ' && c != 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (r *isoRecord) isDir() bool {

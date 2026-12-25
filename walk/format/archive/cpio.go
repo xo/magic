@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io/fs"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/xo/magic/walk"
@@ -155,11 +156,12 @@ type cpioItem struct {
 // extractCPIO writes the members of the CPIO archive at off, as 7z writes
 // them from the bytes that binwalk-ng carves, which are the data from off.
 // 7z reads the entries up to the trailer, and stops at the first header
-// with a field that is not 8 hex digits. When the first header is not
-// valid, it looks for the magic of an archive further on. 7z writes a
-// device, a FIFO and a socket as an empty file. It takes an entry with no
-// data, other than a folder or a link, for a hard link to the next entry
-// of the same inode that has data, and writes that data and its mode.
+// with a field that is not 8 hex digits, or that 7z rejects for another
+// reason, which cpioItems names. When the first header is not valid, it looks for the magic of an
+// archive further on. 7z writes a device, a FIFO and a socket as an empty
+// file. It takes an entry with no data, other than a folder or a link, for a
+// hard link to the next entry of the same inode that has data, and writes
+// that data and its mode.
 func extractCPIO(data []byte, off int, out *walk.Output) walk.Extraction {
 	if _, err := parseCPIO(data, off); err != nil {
 		return walk.Extraction{}
@@ -186,8 +188,12 @@ func extractCPIO(data []byte, off int, out *walk.Output) walk.Extraction {
 		if len(it.content) == 0 && typ != cpioTypeDir && typ != cpioTypeLink {
 			for _, l := range items[i+1:] {
 				if l.ino == it.ino && len(l.content) > 0 {
-					it.mode, it.content = l.mode, l.content
-					typ = cpioTypeFile
+					it.content = l.content
+					// The mode of the last link holds. 7z cannot write a link
+					// that needs this file as its folder.
+					if !strings.HasPrefix(l.name, it.name+"/") {
+						it.mode, typ = l.mode, l.mode&cpioTypeMask
+					}
 					break
 				}
 			}
@@ -197,13 +203,19 @@ func extractCPIO(data []byte, off int, out *walk.Output) walk.Extraction {
 		case cpioTypeDir:
 			mem.mode |= fs.ModeDir
 		case cpioTypeLink:
-			mem.mode |= fs.ModeSymlink
-			mem.link = string(it.content)
+			// The target ends at a NUL. 7z writes an empty one as a file.
+			target, _, _ := bytes.Cut(it.content, []byte{0})
+			if len(target) > 0 {
+				mem.mode |= fs.ModeSymlink
+				mem.link = string(target)
+				break
+			}
+			mem.mode, mem.data = 0, bytes.NewReader(it.content)
 		case cpioTypeFile:
 			mem.data = bytes.NewReader(it.content)
-		case cpioTypeChar, cpioTypeBlock, cpioTypeFIFO, cpioTypeSocket:
 		default:
-			continue
+			// 7z writes a device, a socket and any other type as a file.
+			mem.mode, mem.data = 0, bytes.NewReader(it.content)
 		}
 		w.write(mem)
 	}
@@ -224,6 +236,22 @@ func cpioItems(b []byte) []cpioItem {
 			if fields[i], ok = cpioStrictHex(b[next+6+8*i : next+14+8*i]); !ok {
 				return items
 			}
+		}
+		typ := fields[1] & cpioTypeMask
+		switch {
+		case fields[1] > 0xFFFF:
+			return items // a mode of more than 16 bits
+		case h.fileSize > 0 && (typ == cpioTypeDir || typ == cpioTypeFIFO):
+			return items // a folder or a FIFO has no data
+		case h.magic != string(b[:6]):
+			return items // each entry has the magic of the first
+		case h.magic == "070701" && fields[12] != 0:
+			return items // only the magic 070702 has a checksum
+		}
+		// The name ends at its first NUL, and only zeros follow it.
+		name := b[next+cpioHeaderSize : min(next+h.headerSize, len(b))]
+		if i := bytes.IndexByte(name, 0); i != len(h.name) || len(bytes.Trim(name[i:], "\x00")) > 0 {
+			return items
 		}
 		content, ok := binwalk.Range(b, next+h.headerSize, next+h.headerSize+h.fileSize)
 		if !ok {

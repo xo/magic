@@ -102,7 +102,7 @@ func TestZIP(t *testing.T) {
 	link := &zip.FileHeader{Name: "ln"}
 	link.SetMode(fs.ModeSymlink | 0o777)
 	add(link, "d/a.txt")
-	// An encrypted member is skipped.
+	// 7z writes an empty file for an encrypted member.
 	add(&zip.FileHeader{Name: "secret", Flags: 1}, "xxxx")
 	add(&zip.FileHeader{Name: "../up.txt"}, "up")
 	if err := zw.Close(); err != nil {
@@ -123,6 +123,7 @@ func TestZIP(t *testing.T) {
 		"d/a.txt -rw-r--r-- "+strings.Repeat("a", 100),
 		"run.sh -rw-r--r-x #!/bin/sh\n",
 		"ln Lrwxrwxrwx -> d/a.txt",
+		"secret -rw-r--r-- ",
 		"up.txt -rw-r--r-- up",
 	)
 }

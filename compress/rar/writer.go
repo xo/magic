@@ -12,7 +12,7 @@ import (
 	"hash/crc32"
 	"io"
 	"io/fs"
-	"strings"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/xo/magic/compress/rar/internal/blake2sp"
@@ -41,6 +41,7 @@ type Writer struct {
 	last    *entryWriter
 	sizes   map[string]int64 // The files so far, for the links to them.
 	closed  bool
+	solid   bool           // The main header says that the archive is solid.
 	random  func(b []byte) // It fills b with random bytes. A test replaces it.
 	err     error          // The first error of storing a file.
 }
@@ -55,6 +56,14 @@ type entry struct {
 	hash  *blake2sp.Hash // nil without WriterOptions.BLAKE2sp.
 	sum13 sum13          // The checksum of RAR 1.3, only for that format.
 	mtime uint32         // The time for RAR 1.3 to 4.x.
+	ext   []byte         // The rest of the times for RAR 2.9 to 4.x.
+
+	unicode  bool     // The name has the flag of Unicode, in RAR 1.5 to 4.x.
+	services []*entry // The access control list and the streams of a file.
+	service  bool     // The entry is a service. name is its kind.
+	subdata  []byte   // The fields of a service.
+
+	copied *copied // nil for a file that is not from another archive.
 }
 
 // NewWriter makes a Writer of an archive in one piece. The options can be nil.
@@ -68,8 +77,9 @@ func NewWriter(w io.Writer, opts *WriterOptions) (*Writer, error) {
 }
 
 // NewVolumeWriter makes a Writer of an archive in volumes of at most
-// WriterOptions.VolumeSize bytes. The function create opens each volume. The
-// first one is 0. The Writer closes a volume before it opens the next one.
+// WriterOptions.VolumeSize bytes, or of the sizes in WriterOptions.VolumeSizes.
+// The function create opens each volume. The first one is 0. The Writer closes a
+// volume before it opens the next one.
 func NewVolumeWriter(create func(volume int) (io.WriteCloser, error), opts *WriterOptions) (*Writer, error) {
 	z, err := newWriter(opts, true)
 	if err != nil {
@@ -90,6 +100,7 @@ func newWriter(opts *WriterOptions, volumes bool) (*Writer, error) {
 	if z.opts.Level == 0 && z.opts.Format >= RAR50 {
 		z.opts.Level = pack50.DefaultLevel
 	}
+	z.opts.VolumeSizes, z.opts.SFX = slices.Clone(z.opts.VolumeSizes), slices.Clone(z.opts.SFX)
 	if err := z.opts.check(volumes); err != nil {
 		return nil, err
 	}
@@ -130,8 +141,24 @@ func (o *WriterOptions) check(volumes bool) error {
 		return fault(ErrOption, "the format has no BLAKE2sp hash")
 	case !modern && o.QuickOpen:
 		return fault(ErrOption, "the format has no quick-open record")
+	case o.NoCRC32 && !o.BLAKE2sp:
+		return fault(ErrOption, "the files would have no checksum")
+	case o.QuickOpenAbove < 0 || o.QuickOpenAbove > 0 && !o.QuickOpen:
+		return fault(ErrOption, "a limit for the quick-open record needs that record")
+	case len(o.SFX) != 0 && o.Format == RAR13:
+		// rar 7.30 does not find such an archive after a program.
+		return fault(ErrOption, "the format has no archive that extracts itself")
+	case o.SolidByVolume && o.Format < RAR20:
+		return fault(ErrOption, "the format has only one solid stream")
+	case o.PartNames && (o.Format < RAR29 || !volumes):
+		return fault(ErrOption, "a choice of the names of files needs volumes of RAR 2.9")
+	case o.VolumeName != nil && (!modern || !volumes):
+		return fault(ErrOption, "the names of volumes need volumes of RAR 5")
 	case o.Dictionary < 0:
 		return fault(ErrOption, "the size of the dictionary is negative")
+	}
+	if err := errors.Join(o.checkCoding(), o.checkSFX()); err != nil {
+		return err
 	}
 	if modern && o.Dictionary != 0 {
 		if err := pack50.CheckDict(o.Format == RAR70, o.Dictionary); err != nil {
@@ -147,19 +174,18 @@ func (o *WriterOptions) check(volumes bool) error {
 		}
 	}
 	if !volumes {
-		if o.VolumeSize != 0 {
+		if o.VolumeSize != 0 || len(o.VolumeSizes) != 0 {
 			return fault(ErrOption, "volumes need NewVolumeWriter")
 		}
 		return nil
 	}
+	if err := o.checkVolumeSizes(); err != nil {
+		return err
+	}
 	switch {
-	case o.VolumeSize <= 0 || o.VolumeSize > maxVolume:
-		return fault(ErrOption, "the size of the volumes is out of range")
-	case o.QuickOpen:
-		return fault(ErrOption, "volumes have no quick-open record")
-	case o.Name != "" || !o.Created.IsZero():
-		return fault(ErrOption, "volumes have no archive name")
-	case o.Comment != "" && o.Format != RAR29:
+	case o.Name != "":
+		return fault(ErrOption, "each volume has a name of its own")
+	case o.Comment != "" && o.Format < RAR29:
 		return fault(ErrOption, "volumes of this format have no comment")
 	case o.Recovery > 0 && !modern:
 		return fault(ErrOption, "volumes of this format have no recovery record")
@@ -184,10 +210,11 @@ func (w *Writer) Create(name string) (io.Writer, error) {
 	return w.CreateHeader(&FileHeader{Name: name})
 }
 
-// CreateHeader adds an entry with the name, the times, the attributes, the link
-// and the comment of a header, and gives a writer for its data. The Writer
-// makes all other fields. The data ends at the next call of Create,
-// CreateHeader or Close.
+// CreateHeader adds an entry with the name, the times, the attributes, the
+// owner, the access control list, the link, the comment and the version of a
+// header, and gives a writer for its data. The Writer makes all other fields.
+// The data ends at the next call of Create, CreateHeader, CreateStream or
+// Close.
 //
 // If HostOS is HostUnknown, the entry gets the attributes of a plain file of
 // Windows. A directory and a link have no data. A link of the kind LinkHard or
@@ -199,7 +226,11 @@ func (w *Writer) CreateHeader(h *FileHeader) (io.Writer, error) {
 	if w.last != nil {
 		w.last.done = true
 	}
-	e := &entry{FileHeader: *h, off: w.input.size}
+	e := &entry{FileHeader: *h}
+	if err := errors.Join(w.prepareOwner(e), w.addACL(e)); err != nil {
+		return nil, err
+	}
+	e.off = w.input.size
 	if err := w.prepare(e); err != nil {
 		return nil, err
 	}
@@ -216,26 +247,27 @@ func (w *Writer) CreateHeader(h *FileHeader) (io.Writer, error) {
 
 // prepare checks the header of an entry, and completes it.
 func (w *Writer) prepare(e *entry) error {
-	if strings.HasSuffix(e.Name, "/") {
-		e.Name = strings.TrimRight(e.Name, "/")
-		e.Dir = e.Dir || e.Link == LinkNone
+	if err := checkName(e); err != nil {
+		return err
 	}
-	switch {
-	case e.Name == "" || strings.HasPrefix(e.Name, "/") || strings.ContainsRune(e.Name, 0):
-		return fault(ErrOption, "the name of a file is empty or not relative")
-	case e.Comment != "" && w.volumes != nil:
+	if e.Comment != "" && w.volumes != nil {
 		return fault(ErrOption, "a file in volumes has no comment")
 	}
-	for part := range strings.SplitSeq(strings.ReplaceAll(e.Name, `\`, "/"), "/") {
-		if part == ".." {
-			return fault(ErrOption, "the name of a file leaves its directory")
-		}
+	if e.SolidStart && w.opts.Solid && w.opts.Format < RAR20 {
+		return fault(ErrOption, "the format has only one solid stream")
 	}
+	// Only a file with data of its own can differ from the rest here.
+	e.Store = e.Store && !w.opts.Store && !e.Dir && e.Link == LinkNone
+	if e.Store && w.opts.Solid && w.opts.Format < RAR20 {
+		// rar cannot unpack a file after a stored one that comes first.
+		return fault(ErrOption, "a solid archive of the format has no stored files")
+	}
+	e.name = e.Name
+	w.prepareVersion(e)
 	if w.opts.Format < RAR50 {
-		e.name = e.Name
 		return w.prepare15(e)
 	}
-	e.name = encodeName50(e.Name)
+	e.name = encodeName50(e.name)
 	return w.prepare50(e)
 }
 
@@ -271,7 +303,9 @@ func (f *entryWriter) Write(p []byte) (int, error) {
 	if f.w.opts.Format == RAR13 {
 		_, _ = f.e.sum13.Write(p[:n]) // It never fails.
 	}
-	f.w.sizes[f.e.Name] = f.e.size
+	if !f.e.service {
+		f.w.sizes[f.e.Name] = f.e.size
+	}
 	f.w.err = err
 	return n, err
 }
@@ -289,6 +323,12 @@ func (w *Writer) Close() error {
 	}
 	err := w.err
 	if err == nil {
+		err = w.settle()
+	}
+	if err == nil {
+		err = w.addSFX()
+	}
+	if err == nil {
 		switch {
 		case w.opts.Format >= RAR50:
 			err = w.write50()
@@ -303,7 +343,9 @@ func (w *Writer) Close() error {
 
 // FileInfoHeader makes a header of a file of Unix from fi, with the name, the
 // mode and the time. The name is only the base name: change FileHeader.Name to
-// put the file in a directory. The link is the target of a symbolic link.
+// put the file in a directory. The link is the target of a symbolic link. The
+// owner is not part of fs.FileInfo in a portable way. Set FileHeader.Owner to
+// keep it.
 func FileInfoHeader(fi fs.FileInfo, link string) (*FileHeader, error) {
 	h := &FileHeader{Name: fi.Name(), HostOS: HostUnix, Modified: fi.ModTime()}
 	mode := fi.Mode()

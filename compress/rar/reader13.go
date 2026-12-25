@@ -27,6 +27,9 @@ func (r *Reader) addVolume13(set *volumeSet, i int, vol Volume, off int64) error
 		r.Solid = v.flags&main13Solid != 0
 		r.Locked = v.flags&main13Lock != 0
 		r.Volume = v.flags&main13Volume != 0
+		if r.Volume {
+			r.VolumeNumber = -1
+		}
 		if v.flags&main13Comment != 0 {
 			r.comment = v.readComment
 		}

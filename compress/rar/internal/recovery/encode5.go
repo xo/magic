@@ -115,11 +115,20 @@ type Written struct {
 // of body, which are everything in the archive before the record. The bytes do
 // not depend on the options.
 func EncodeRecord(w io.Writer, body io.ReaderAt, size int64, p Plan, o EncodeOptions) (Written, error) {
+	return encodeRecord(w, body, size, size, p, nil, o)
+}
+
+// encodeRecord writes a record whose shards take in the covered bytes of body.
+// These are the protected ones, and in some records of RAR one more. The mark is
+// the last field of each header, or nil for the one of rars.
+func encodeRecord(
+	w io.Writer, body io.ReaderAt, size, covered int64, p Plan, mark *uint64, o EncodeOptions,
+) (Written, error) {
 	total, err := p.PayloadSize()
 	if err != nil {
 		return Written{}, err
 	}
-	if size < 0 || size > p.GroupSize*p.DataShards {
+	if size < 0 || max(size, covered) > p.GroupSize*p.DataShards {
 		return Written{}, ErrPrefix
 	}
 	if p.DataShards == 0 || p.RecoveryShards == 0 {
@@ -136,7 +145,7 @@ func EncodeRecord(w io.Writer, body io.ReaderAt, size int64, p Plan, o EncodeOpt
 	} else if parity == nil {
 		return Written{}, ErrScratch
 	}
-	states, err := encodeParity(parity, body, size, p)
+	states, err := encodeParity(parity, body, covered, p)
 	if err != nil {
 		return Written{}, err
 	}
@@ -149,6 +158,9 @@ func EncodeRecord(w io.Writer, body io.ReaderAt, size int64, p Plan, o EncodeOpt
 	if err != nil {
 		return Written{}, err
 	}
+	if mark != nil {
+		rowState = *mark
+	}
 	header := make([]byte, p.HeaderSize)
 	copy(header, "{RB}")
 	le := binary.LittleEndian
@@ -157,7 +169,7 @@ func EncodeRecord(w io.Writer, body io.ReaderAt, size int64, p Plan, o EncodeOpt
 	header[0x14] = 1
 	header[0x15] = 1
 	// The bytes of the last data shard, which can be short.
-	last := min(max(size-p.GroupSize*(p.DataShards-1), 0), p.GroupSize)
+	last := min(max(covered-p.GroupSize*(p.DataShards-1), 0), p.GroupSize)
 	le.PutUint32(header[0x1e:], uint32(last))
 	le.PutUint64(header[0x22:], uint64(size))
 	le.PutUint64(header[0x2a:], uint64(p.GroupSize))

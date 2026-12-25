@@ -51,7 +51,7 @@ func (w *Writer) write13() (err error) {
 			return fault(ErrOption, "an archive in volumes needs a file")
 		}
 		a.emit = a.writeVolumes
-		return packer.Pack(w.source, a)
+		return packer.pack(a, nil, nil)
 	}
 	head, err := a.mainHeader(0)
 	if err != nil {
@@ -60,7 +60,7 @@ func (w *Writer) write13() (err error) {
 	if _, err := a.out.Write(head); err != nil {
 		return err //nolint:wrapcheck // the error of the reader or the output, as it is
 	}
-	return packer.Pack(w.source, a)
+	return packer.pack(a, nil, nil)
 }
 
 // mainHeader gives the signature and the main header, with the comment, and
@@ -85,7 +85,7 @@ func (a *archive13) mainHeader(flags byte) ([]byte, error) {
 		extra = binary.LittleEndian.AppendUint16(extra, uint16(len(text)))
 		extra = append(extra, data...)
 	}
-	if a.opts.Solid {
+	if a.solid {
 		flags |= main13Solid
 	}
 	if a.opts.Lock {
@@ -111,44 +111,54 @@ func (a *archive13) fileHeader(e *entry, method, flags byte, packed int64, sum u
 		return nil, errLarge15
 	}
 	var extra []byte
+	size, version := e.size, byte(version13)
+	_, attr := e.attributes15(RAR13)
+	if e.copied != nil {
+		k := e.copied.k13
+		attr, extra = uint32(k.attr), k.extra
+		flags |= k.flags &^ (file13SplitBefore | file13SplitAfter | file13Solid | file13Password)
+		if e.raw() {
+			size, version = int64(k.unpacked), k.version
+			flags |= k.flags & file13Password
+		}
+	}
 	if e.Comment != "" {
 		flags |= file13Comment
 		extra = append(binary.LittleEndian.AppendUint16(nil, uint16(len(e.Comment))), e.Comment...)
 	}
-	if a.opts.Solid {
+	if a.solid {
 		flags |= file13Solid
 	}
-	if a.opts.Password != "" {
+	if !e.raw() && a.sealed(e) {
 		flags |= file13Password
 	}
-	size := file13Size + len(e.name) + len(extra)
-	if size > math.MaxUint16 {
+	length := file13Size + len(e.name) + len(extra)
+	if length > math.MaxUint16 {
 		return nil, errComment13
 	}
-	_, attr := e.attributes15(RAR13)
-	b := binary.LittleEndian.AppendUint32(make([]byte, 0, size), uint32(packed))
-	b = binary.LittleEndian.AppendUint32(b, uint32(e.size))
+	b := binary.LittleEndian.AppendUint32(make([]byte, 0, length), uint32(packed))
+	b = binary.LittleEndian.AppendUint32(b, uint32(size))
 	b = binary.LittleEndian.AppendUint16(b, sum)
-	b = binary.LittleEndian.AppendUint16(b, uint16(size))
+	b = binary.LittleEndian.AppendUint16(b, uint16(length))
 	b = binary.LittleEndian.AppendUint32(b, e.mtime)
-	b = append(b, byte(attr), flags, version13, byte(len(e.name)), method)
+	b = append(b, byte(attr), flags, version, byte(len(e.name)), method)
 	return append(append(b, e.name...), extra...), nil
 }
 
 // begin starts the data of a member.
-func (a *archive13) begin() {
+func (a *archive13) begin(e *entry) {
 	a.packed.truncate(0)
 	a.open = true
 	a.cipher = nil
-	if a.opts.Password != "" {
+	if a.sealed(e) {
 		a.cipher = crypto.NewWriter(a.packed, crypto.NewRAR13([]byte(a.opts.Password)))
 	}
 }
 
 // Write takes the packed data of a member.
-func (a *archive13) Write(_ int, b []byte) error {
+func (a *archive13) Write(i int, b []byte) error {
 	if !a.open {
-		a.begin()
+		a.begin(a.entries[i])
 	}
 	var err error
 	if a.cipher != nil {
@@ -162,12 +172,16 @@ func (a *archive13) Write(_ int, b []byte) error {
 // Close takes the end of a member.
 func (a *archive13) Close(i int, r pack.Result) error {
 	e := a.entries[i]
-	if r.Store && a.opts.Password == "" {
+	if e.raw() {
+		k := e.copied.k13
+		return a.emit(e, k.method, e.copied.f.packedData(), e.copied.size)
+	}
+	if r.Store && !a.sealed(e) {
 		a.open = false
 		return a.emit(e, r.Method, io.NewSectionReader(a.input, e.off, e.size), e.size)
 	}
 	if r.Store || !a.open {
-		a.begin()
+		a.begin(e)
 	}
 	a.open = false
 	if r.Store {
@@ -202,11 +216,15 @@ func (a *archive13) writeVolumes(e *entry, method byte, data io.ReaderAt, size i
 	if err != nil {
 		return err
 	}
-	room := a.opts.VolumeSize - int64(len(head)+file13Size+len(e.name))
-	if room <= 0 {
-		return errSmallVolume
+	b, err := a.fileHeader(e, method, 0, 0, 0)
+	if err != nil {
+		return err
 	}
 	for number, at := 0, int64(0); number == 0 || at < size; number++ {
+		room := a.volumeSize(number) - int64(len(head)+len(b))
+		if room <= 0 {
+			return errSmallVolume
+		}
 		n := min(room, size-at)
 		part := io.NewSectionReader(data, at, n)
 		// The last part has the checksum of the file, and the others that of

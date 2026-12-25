@@ -47,6 +47,9 @@ type Packer struct {
 	probe  *coder
 	filter *search
 	window []byte
+	// history is the data before the first member, in a solid archive that goes
+	// on.
+	history []byte
 }
 
 // New makes a Packer for members of the given sizes.
@@ -72,6 +75,18 @@ func New(o Options, sizes []int64) (*Packer, error) {
 // Dict gives the size of the dictionary.
 func (k *Packer) Dict() int64 {
 	return k.dict
+}
+
+// GoOn makes the members of a solid archive go on from data that was packed
+// before. The Packer needs only the last bytes of it, up to the size of the
+// dictionary, and takes the slice over. Call it before Pack.
+func (k *Packer) GoOn(history []byte) {
+	if len(history) > k.parse.reach {
+		history = history[len(history)-k.parse.reach:]
+	}
+	if len(history) != 0 && k.solid && k.level != 0 {
+		k.history, k.first = history, -1
+	}
 }
 
 // V7 tells whether the members use the algorithm of RAR 7.
@@ -267,9 +282,9 @@ func (k *Packer) packSolid(open func(int) (io.Reader, error), out Output) error 
 		members[i] = &member{index: i, unread: n, open: open}
 	}
 	var (
-		window   []byte
+		window   = k.history
 		tree     *handedTree
-		offset   int64
+		offset   = int64(len(k.history))
 		run      = k.runSize()
 		next     int // The member that is read.
 		done     int // The members before it went to out.

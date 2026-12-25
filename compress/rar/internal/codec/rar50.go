@@ -117,6 +117,13 @@ func (d *Decoder50) EndedEarly() bool {
 	return d.early
 }
 
+// History gives a copy of the newest n bytes that the next member of a solid
+// archive can reach, or all of them if they are fewer.
+func (d *Decoder50) History(n int) []byte {
+	a, b := d.win.last(min(n, d.win.n))
+	return append(append(make([]byte, 0, len(a)+len(b)), a...), b...)
+}
+
 // Written gives the number of bytes that the member decoded to.
 func (d *Decoder50) Written() int64 {
 	return d.written

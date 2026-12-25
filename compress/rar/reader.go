@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"sync"
+	"time"
 
 	"github.com/xo/magic/compress/rar/internal/unpack"
 )
@@ -51,6 +52,15 @@ type Reader struct {
 	// RecoveryOffset is where the recovery record of the first volume starts,
 	// or 0. The archive can end inside that record.
 	RecoveryOffset int64
+	// Name is the original name of the archive, and Created is when it was
+	// made. Only RAR 5 holds them, and only if the program was asked to, as
+	// with rar -am.
+	Name    string
+	Created time.Time
+	// VolumeNumber is the number of the first volume that the reader got. The
+	// first one of a set is 0. It is -1 for a volume that does not hold it, as
+	// before RAR 2.9.
+	VolumeNumber int
 
 	opts  ReaderOptions
 	cache keyCache
@@ -59,11 +69,18 @@ type Reader struct {
 
 	mu   sync.Mutex
 	idle *session // The decoder that no open file uses, or nil.
+
+	origin origin
+	// previous holds, for each file, the coded file before it. chain makes it.
+	chain    sync.Once
+	previous []*File
 }
 
 // File is a file of an archive.
 type File struct {
 	FileHeader
+	// Streams holds the alternate data streams of a file of NTFS.
+	Streams []*Stream
 
 	r     *Reader
 	index int
@@ -72,6 +89,9 @@ type File struct {
 	coder coder
 	// comment reads the comment of a file of RAR 5, or is nil.
 	comment func() ([]byte, error)
+	acl     *File // The access control list, or nil.
+	// trail holds the blocks after the file that belong to it.
+	trail []*trailer
 }
 
 // part is the packed data of a file in one volume.
@@ -128,9 +148,12 @@ func NewVolumeReader(volumes []Volume, opts *ReaderOptions) (*Reader, error) {
 type volumeSet struct {
 	files []*File
 	// open is the file that goes on in the next volume, or nil.
-	open     *File
+	open *File
+	// last is the file that the blocks after it belong to, or nil.
+	last     *File
 	numbered bool
 	number   uint64 // The number of the volume before.
+	services *volumeSet
 }
 
 // add adds the part of a file in one volume.
@@ -142,6 +165,7 @@ func (s *volumeSet) add(f *File, before, after bool, join func(first *File) erro
 		}
 		first.parts = append(first.parts, f.parts...)
 		first.PackedSize += f.PackedSize
+		s.last = first
 		if !after {
 			s.open = nil
 		}
@@ -152,6 +176,7 @@ func (s *volumeSet) add(f *File, before, after bool, join func(first *File) erro
 		f.err = fault(ErrVolume, "the file starts in an earlier volume")
 	}
 	s.files = append(s.files, f)
+	s.last = f
 	if after {
 		s.open = f
 	}
@@ -163,6 +188,9 @@ func (s *volumeSet) finish() {
 		s.open.err = fault(ErrVolume, "the file goes on in a volume that is missing")
 	}
 	s.open = nil
+	if s.services != nil {
+		s.services.finish()
+	}
 }
 
 // addVolume reads the headers of a volume.

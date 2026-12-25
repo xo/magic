@@ -323,5 +323,6 @@ runner, and no archive holds libgnurx. Question 3 was answered by D53,
 questions 4, 5, 7 and 8 by D54 to D57, and questions 17 to 22, about the
 binary walker, by D49 to D52, question 23 by D60, question 24 by D61, question
 25 by D62, question 26 by D64, question 27 by D65, question 28 by D67,
-question 29 by D65, question 30 by D14, and question 31 by moving the base
-of lzxd to `e38ce31`. The next question is question 32.
+question 29 by D65, question 30 by D14, question 31 by moving the base of lzxd
+to `e38ce31`, and question 32 by D76. No question is open. The next question
+is question 33.

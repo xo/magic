@@ -14,6 +14,7 @@ import (
 	"io"
 	"math"
 	"math/bits"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -216,6 +217,7 @@ func paddedSize(n int64) int64 {
 // member50 is what the header of a file says.
 type member50 struct {
 	*entry
+	noCRC    bool // The hash is the only checksum.
 	unpacked int64
 	crc      uint32
 	sum      []byte // The BLAKE2sp hash, or nil.
@@ -251,7 +253,13 @@ type fragmentSums struct {
 
 // header makes the header of the member, or of a part of it if sums is not nil.
 func (m *member50) header(size int64, sums *fragmentSums) *header50 {
+	if m.copied != nil {
+		return m.copied.k50.header(m, size, sums)
+	}
 	h := &header50{kind: head50File, flags: hfl50Data, size: size}
+	if m.service {
+		h.kind, h.flags = head50Service, hfl50Data|hfl50Child
+	}
 	crc, sum := m.crc, m.sum
 	if sums != nil {
 		crc, sum = sums.crc, sums.sum
@@ -271,6 +279,9 @@ func (m *member50) header(size int64, sums *fragmentSums) *header50 {
 	if record != nil {
 		h.extra = appendRecord(h.extra, extra50Time, record)
 	}
+	if m.Version != 0 {
+		h.extra = appendRecord(h.extra, extra50Version, appendVint(appendVint(nil, 0), m.Version))
+	}
 	if kind := redirKind50(m.Link); kind != 0 {
 		target := encodeName50(m.Linkname)
 		r := appendVint(nil, kind)
@@ -278,13 +289,14 @@ func (m *member50) header(size int64, sums *fragmentSums) *header50 {
 		r = appendVint(r, uint64(len(target)))
 		h.extra = appendRecord(h.extra, extra50Redir, append(r, target...))
 	}
+	h.extra = m.serviceExtra50(appendOwner50(h.extra, m.Owner))
 	if len(h.extra) != 0 {
 		h.flags |= hfl50Extra
 	}
 	host, attr := m.attributes50()
 	f := fileFields{
 		name: m.name, unpacked: m.unpacked, crc: crc, attr: attr, mtime: mtime, info: m.info, host: host,
-		dir: m.isDir50(),
+		dir: m.isDir50(), noCRC: m.noCRC,
 	}
 	h.specific = f.image()
 	return h
@@ -300,21 +312,33 @@ type fileFields struct {
 	info     uint64
 	host     uint64
 	dir      bool
+	noCRC    bool
+	// flags are the flags of a copy, if kept is set.
+	flags uint64
+	kept  bool
 }
 
 func (f *fileFields) image() []byte {
 	flags := uint64(file50CRC32)
+	if f.noCRC {
+		flags = 0
+	}
 	if f.dir {
 		flags |= file50Directory
 	}
 	if len(f.mtime) != 0 {
 		flags |= file50Mtime
 	}
+	if f.kept {
+		flags = f.flags
+	}
 	b := appendVint(nil, flags)
 	b = appendVint(b, uint64(f.unpacked))
 	b = appendVint(b, f.attr)
 	b = append(b, f.mtime...)
-	b = binary.LittleEndian.AppendUint32(b, f.crc)
+	if flags&file50CRC32 != 0 {
+		b = binary.LittleEndian.AppendUint32(b, f.crc)
+	}
 	b = appendVint(b, f.info)
 	b = appendVint(b, f.host)
 	b = appendVint(b, uint64(len(f.name)))
@@ -328,6 +352,15 @@ func service50(name string, size int64, crc uint32, subdata []byte) *header50 {
 		kind: head50Service, flags: hfl50Extra | hfl50Data, size: size, specific: f.image(),
 		extra: appendRecord(nil, extra50Subdata, subdata),
 	}
+}
+
+// rebuilt50 makes the header of a service that holds data about the bytes of
+// the archive. Its flag tells a program that changes the archive to drop the
+// service. rar sets it, and rars does not (D76).
+func rebuilt50(name string, size int64, crc uint32, subdata []byte) *header50 {
+	h := service50(name, size, crc, subdata)
+	h.flags |= hfl50SkipUnknown
+	return h
 }
 
 // prepare50 checks what the format can hold of an entry.
@@ -426,7 +459,7 @@ func (e *entry) isDir50() bool {
 
 // linkFlags50 gives the flags of a link: 1 for one to a directory.
 func (e *entry) linkFlags50() uint64 {
-	if e.Dir || e.Link == LinkJunction {
+	if e.Dir || e.LinkDir || e.Link == LinkJunction {
 		return 1
 	}
 	return 0
@@ -545,11 +578,12 @@ func fileTimes50(h *FileHeader) (mtime, record []byte) {
 type layout50 struct {
 	crypt     *crypter50
 	head      []byte // The signature and the encryption header.
+	sfx       []byte // The program before the archive. The recovery record protects it.
 	flags     uint64
 	volume    int
 	metadata  []byte // The record of the name and the time, or nil.
 	recovery  int
-	quickOpen int64 // The size of the records, or -1 for none.
+	quickOpen int64 // The size of the quick-open records, or -1 for none.
 	// The least widths of the two offsets.
 	quickOpenWidth, recoveryWidth int
 }
@@ -619,9 +653,10 @@ func (l *layout50) settle(body int64) settled50 {
 }
 
 // recoverySize gives the size of the recovery record with its header, for the
-// bytes before it. It gives false if the format cannot hold such a record.
+// bytes of the archive before it. It gives false if the format cannot hold such
+// a record.
 func (l *layout50) recoverySize(protected int64) (int64, bool) {
-	plan, err := recovery.PlanRecord(protected, l.recovery)
+	plan, err := recovery.PlanRecord(int64(len(l.sfx))+protected, l.recovery)
 	if err != nil {
 		return 0, false
 	}
@@ -629,7 +664,7 @@ func (l *layout50) recoverySize(protected int64) (int64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	h := service50("RR", size, 0, appendVint(nil, uint64(l.recovery)))
+	h := rebuilt50("RR", size, 0, appendVint(nil, uint64(l.recovery)))
 	return l.crypt.length(h) + size, true
 }
 
@@ -637,13 +672,13 @@ func (l *layout50) recoverySize(protected int64) (int64, bool) {
 // the size of its data. The data is encrypted if the headers are.
 func (c *crypter50) quickOpen(size int64, crc uint32, crypt *fileCrypt) (*header50, int64) {
 	if !c.sealed() {
-		return service50("QO", size, crc, nil), size
+		return rebuilt50("QO", size, crc, nil), size
 	}
 	if crypt == nil {
 		crypt = &fileCrypt{crypter50: c}
 	}
 	size = paddedSize(size)
-	h := service50("QO", size, c.keys.MACCRC32(crc), nil)
+	h := rebuilt50("QO", size, c.keys.MACCRC32(crc), nil)
 	h.extra = crypt.record(h.extra, cryptCheck|cryptMAC)
 	return h, size
 }
@@ -653,8 +688,9 @@ type archive50 struct {
 	*Writer
 	crypt  *crypter50
 	head   []byte // The signature and the encryption header.
-	packer *pack50.Packer
+	plan   pack50.Options
 	emit   func(m *member50, p payload50) error
+	volume func() (now, began int) // As in grouper.
 
 	packed *spool // What the current member packed to, encrypted.
 	coded  int64  // The bytes that it packed to so far.
@@ -682,18 +718,8 @@ func (w *Writer) write50() (err error) {
 		return cryptError(err)
 	}
 	a.head = append([]byte(sig50), a.crypt.head()...)
-	sizes := make([]int64, len(w.entries))
-	for i, e := range w.entries {
-		sizes[i] = e.size
-	}
-	o := pack50.Options{
-		Level: w.opts.Level, V7: w.opts.Format == RAR70, Dict: w.opts.Dictionary, Solid: w.opts.Solid,
-	}
-	if w.opts.Store {
-		o.Level = 0
-	}
-	if a.packer, err = pack50.New(o, sizes); err != nil {
-		return &faultError{kind: ErrOption, err: err}
+	if a.plan, err = w.plan50(); err != nil {
+		return err
 	}
 	if w.volumes != nil {
 		return a.writeVolumes()
@@ -701,36 +727,85 @@ func (w *Writer) write50() (err error) {
 	return a.writeOne()
 }
 
-// pack packs every member, and hands each one to a.emit.
+// plan50 gives the options of the packers of RAR 5. Every group has the
+// dictionary that fits the largest one.
+func (w *Writer) plan50() (pack50.Options, error) {
+	o := pack50.Options{
+		Level: w.opts.Level, V7: w.opts.Format == RAR70, Dict: w.opts.Dictionary, Solid: w.opts.Solid,
+	}
+	if w.opts.Store {
+		o.Level = 0
+	}
+	w.opts.filter50(&o)
+	p, err := pack50.New(o, []int64{w.content()})
+	if err != nil {
+		return o, &faultError{kind: ErrOption, err: err}
+	}
+	o.Dict = p.Dict()
+	return o, nil
+}
+
+// pack packs every member, and hands each one to a.emit, with its services after
+// it.
 func (a *archive50) pack() error {
-	return a.packer.Pack(func(i int) (io.Reader, error) {
-		return io.NewSectionReader(a.input, a.entries[i].off, a.entries[i].size), nil
-	}, (*packed50)(a))
+	emit := a.emit
+	a.emit = func(m *member50, p payload50) error {
+		if err := emit(m, p); err != nil {
+			return err
+		}
+		return a.packServices(m.entry, emit)
+	}
+	out := (*packed50)(a)
+	g := &grouper{Writer: a.Writer, volume: a.volume, keep: a.emitCopy}
+	g.pack = func(members []int, after *File, next func(i int) error) error {
+		p, err := a.newPacker50(a.plan, members)
+		if err == nil && after != nil {
+			p, err = a.goOn(p, members, after)
+		}
+		if err != nil {
+			return err
+		}
+		return a.packGroup50(p, members, out, next)
+	}
+	g.store = func(i int, follows bool) error {
+		// rar gives such a file no dictionary, and the mark of a solid stream
+		// if there is one before it.
+		r := pack50.Result{Store: true}
+		if a.opts.Solid && follows {
+			r.Info = info50Solid
+		}
+		return out.Close(i, r)
+	}
+	return g.run()
 }
 
 // packed50 takes the packed data of the members.
 type packed50 archive50
 
-// begin starts the encryption of the member.
-func (a *packed50) begin() {
+// begin starts the encryption of a member.
+func (a *packed50) begin(e *entry) {
 	a.packed.truncate(0)
 	a.coded = 0
-	if a.file = a.crypt.file(); a.file != nil {
+	a.file = nil
+	if a.sealed(e) {
+		a.file = a.crypt.file()
 		a.cipher = a.file.writer(a.packed)
 	}
 }
 
-// mayStore tells whether the members can be stored after all.
+// mayStore tells whether the members can be stored after all. A member with a
+// named filter is packed even if it grows, as in rars.
 func (a *packed50) mayStore() bool {
-	return !a.opts.Solid
+	return !a.opts.Solid && !a.opts.Filter.named()
 }
 
 func (a *packed50) Write(i int, b []byte) error {
+	e := a.entries[i]
 	if a.coded == 0 {
-		a.begin()
+		a.begin(e)
 	}
 	a.coded += int64(len(b))
-	if a.mayStore() && a.coded >= a.entries[i].size {
+	if a.mayStore() && a.coded >= e.size {
 		return nil // The member will be stored.
 	}
 	if a.file != nil {
@@ -743,8 +818,15 @@ func (a *packed50) Write(i int, b []byte) error {
 
 func (a *packed50) Close(i int, r pack50.Result) error {
 	e := a.entries[i]
+	if e.raw() {
+		if e.Dir {
+			// rars writes a directory anew, with the dictionary of the archive.
+			e.copied.k50.info = r.Info
+		}
+		return (*archive50)(a).emitCopy(i)
+	}
 	if a.coded == 0 {
-		a.begin()
+		a.begin(e)
 	}
 	streamed := a.coded != 0 && e.size > streamedAbove
 	a.coded = 0
@@ -770,6 +852,7 @@ func (a *packed50) Close(i int, r pack50.Result) error {
 		p.size = a.packed.size
 	}
 	m := newMember50(e, a.file, r.Info)
+	m.noCRC = a.opts.NoCRC32
 	if streamed && a.volumes == nil {
 		width := a.streamedWidth(e.size)
 		if r.Store {
@@ -834,7 +917,7 @@ func (a *archive50) commentBlock(comment string) (service, error) {
 // mainFlags gives the flags of the main header that volumes have too.
 func (a *archive50) mainFlags() uint64 {
 	flags := uint64(0)
-	if a.opts.Solid {
+	if a.solid {
 		flags |= main50Solid
 	}
 	if a.opts.Recovery > 0 {
@@ -846,26 +929,33 @@ func (a *archive50) mainFlags() uint64 {
 	return flags
 }
 
+// metadata gives the record of a name of the archive and of its time, or nil if
+// the archive has neither.
+func (a *archive50) metadata(name string) []byte {
+	if name == "" && a.opts.Created.IsZero() {
+		return nil
+	}
+	var b []byte
+	if name != "" {
+		b = appendVint(b, metadataName|metadataTime)
+		b = appendVint(b, uint64(len(name)))
+		b = append(b, name...)
+	} else {
+		b = appendVint(b, metadataTime)
+	}
+	created := a.opts.Created
+	if created.IsZero() {
+		created = time.Now()
+	}
+	return appendRecord(nil, main50Metadata, binary.LittleEndian.AppendUint64(b, filetimeOf(created)))
+}
+
 // layout makes the layout of an archive in one piece.
 func (a *archive50) layout() *layout50 {
 	l := &layout50{
-		crypt: a.crypt, head: a.head, flags: a.mainFlags(), recovery: a.opts.Recovery, quickOpen: -1,
+		crypt: a.crypt, head: a.head, sfx: a.opts.SFX, flags: a.mainFlags(), recovery: a.opts.Recovery, quickOpen: -1,
 	}
-	if a.opts.Name != "" || !a.opts.Created.IsZero() {
-		var b []byte
-		if a.opts.Name != "" {
-			b = appendVint(b, metadataName|metadataTime)
-			b = appendVint(b, uint64(len(a.opts.Name)))
-			b = append(b, a.opts.Name...)
-		} else {
-			b = appendVint(b, metadataTime)
-		}
-		created := a.opts.Created
-		if created.IsZero() {
-			created = time.Now()
-		}
-		l.metadata = appendRecord(nil, main50Metadata, binary.LittleEndian.AppendUint64(b, filetimeOf(created)))
-	}
+	l.metadata = a.metadata(a.opts.Name)
 	// The offsets are as wide as they could need to be. rars writes the main
 	// header first, and fills them in later.
 	reserve := a.opts.Recovery > 0 && !a.opts.Store
@@ -900,9 +990,11 @@ func (a *archive50) widestBody(main uint64) uint64 {
 		if e.Link != LinkNone {
 			n += 2 * uint64(len(encodeName50(e.Linkname)))
 		}
+		n += e.widerCopy()
 		if e.Comment != "" {
 			n += 2*uint64(len("CMT")) + 2*uint64(len(e.Comment)) + block
 		}
+		n += e.widestMeta(block)
 	}
 	return n
 }
@@ -973,7 +1065,7 @@ func (a *archive50) writeOne() (err error) {
 		if err != nil {
 			return err
 		}
-		s.listed = !a.crypt.sealed()
+		s.listed = !a.crypt.sealed() && a.opts.QuickOpenAbove == 0
 		if err := putService(s); err != nil {
 			return err
 		}
@@ -984,11 +1076,19 @@ func (a *archive50) writeOne() (err error) {
 		for a.crypt.length(h) < p.least {
 			h.width = max(h.width, 1) + 1
 		}
-		if err := put(h, true); err != nil {
+		if err := put(h, a.lists(p.size)); err != nil {
 			return err
 		}
 		if _, err := io.Copy(body, io.NewSectionReader(p.data, 0, p.size)); err != nil {
 			return err //nolint:wrapcheck // the error of the reader or the output, as it is
+		}
+		for _, c := range m.trail() {
+			if err := put(c.member.header(c.size, nil), false); err != nil {
+				return err
+			}
+			if _, err := io.Copy(body, io.NewSectionReader(c.data, 0, c.size)); err != nil {
+				return err //nolint:wrapcheck // the error of the reader or the output, as it is
+			}
 		}
 		if m.Comment == "" {
 			return nil
@@ -1009,8 +1109,12 @@ func (a *archive50) writeOne() (err error) {
 	}
 	if body.spool != nil {
 		end := body.size
-		if a.opts.QuickOpen {
-			if l.quickOpen, err = a.writeQuickOpen(body, listed); err != nil {
+		switch {
+		case !a.opts.QuickOpen:
+		case len(listed) == 0 && a.opts.QuickOpenAbove > 0:
+			l.quickOpen = -1 // Every file is too small for the record.
+		default:
+			if l.quickOpen, err = a.writeQuickOpen(body, listed, 0); err != nil {
 				return err
 			}
 		}
@@ -1059,16 +1163,23 @@ func (a *archive50) writeEnd(w io.Writer, flags uint64) error {
 	return err //nolint:wrapcheck // the error of the output, as it is
 }
 
+// lists tells whether the quick-open record has the header of size bytes of
+// packed data.
+func (a *archive50) lists(size int64) bool {
+	return a.opts.QuickOpen && (a.opts.QuickOpenAbove == 0 || size > a.opts.QuickOpenAbove)
+}
+
 // quickOpenEntries writes the records of the quick-open block: a copy of each
-// listed header, and how far before the block it is.
-func quickOpenEntries(w io.Writer, body *spool, end int64, listed []span) error {
+// listed header, and how far before the block it is. That number takes at least
+// width bytes.
+func quickOpenEntries(w io.Writer, body *spool, end int64, listed []span, width int) error {
 	for _, s := range listed {
 		header := make([]byte, s.size)
 		if _, err := body.ReadAt(header, s.at); err != nil {
 			return err
 		}
 		b := appendVint(nil, 0)
-		b = appendVint(b, uint64(end-s.at))
+		b = appendWideVint(b, uint64(end-s.at), width)
 		b = appendVint(b, uint64(s.size))
 		out := appendVint(make([]byte, 4), uint64(len(b)+len(header)))
 		out = append(append(out, b...), header...)
@@ -1094,10 +1205,10 @@ func (c *crcCounter) Write(p []byte) (int, error) {
 
 // writeQuickOpen adds the quick-open block to the body, and gives the size of
 // its records.
-func (a *archive50) writeQuickOpen(body *body50, listed []span) (int64, error) {
+func (a *archive50) writeQuickOpen(body *body50, listed []span, width int) (int64, error) {
 	end := body.size
 	var c crcCounter
-	if err := quickOpenEntries(&c, body.spool, end, listed); err != nil {
+	if err := quickOpenEntries(&c, body.spool, end, listed, width); err != nil {
 		return 0, err
 	}
 	size := c.size
@@ -1115,10 +1226,10 @@ func (a *archive50) writeQuickOpen(body *body50, listed []span) (int64, error) {
 		return 0, err
 	}
 	if crypt == nil {
-		return size, quickOpenEntries(body, body.spool, end, listed)
+		return size, quickOpenEntries(body, body.spool, end, listed, width)
 	}
 	w := crypt.writer(body)
-	if err := quickOpenEntries(w, body.spool, end, listed); err != nil {
+	if err := quickOpenEntries(w, body.spool, end, listed, width); err != nil {
 		return 0, err
 	}
 	return size, w.Close()
@@ -1143,8 +1254,9 @@ func (a *archiveBytes) ReadAt(p []byte, off int64) (int, error) {
 }
 
 // writeRecovery adds the recovery record to the body. It protects everything
-// before itself.
+// before itself, and so the program before the archive too, as rar does.
 func (a *archive50) writeRecovery(l *layout50, head []byte, body *body50) error {
+	head = slices.Concat(l.sfx, head)
 	protected := int64(len(head)) + body.size
 	plan, err := recovery.PlanRecord(protected, l.recovery)
 	if err != nil {
@@ -1155,7 +1267,7 @@ func (a *archive50) writeRecovery(l *layout50, head []byte, body *body50) error 
 		return &faultError{kind: ErrOption, err: err}
 	}
 	header := func(crc uint32) *header50 {
-		return service50("RR", size, crc, appendVint(nil, uint64(l.recovery)))
+		return rebuilt50("RR", size, crc, appendVint(nil, uint64(l.recovery)))
 	}
 	// The header holds the checksum of the data, so it is written again after
 	// the data. Its size stays the same.

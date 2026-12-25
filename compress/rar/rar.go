@@ -14,6 +14,9 @@
 // decodes the files before it. Read the files in the order of Reader.Files,
 // each to its end, so that nothing is decoded twice.
 //
+// NewWriter and NewVolumeWriter write an archive. To change an archive, write a
+// new one, and take the files that stay from the old one with Writer.Copy.
+//
 // RAR is not a format of libmagic, so the package does not register with
 // github.com/xo/magic/compress (D61).
 package rar
@@ -107,23 +110,46 @@ type FileHeader struct {
 	// differ from Name. RAR 1.3 to 4 can keep a name in the code page of the
 	// system that made the archive, with a backslash between its parts. RAR 5
 	// marks a name of Unix that is not UTF-8. A Writer ignores RawName. It
-	// writes the bytes of Name in RAR 1.3 to 4, and rars does the same.
+	// writes the bytes of Name in RAR 1.3 to 4. From RAR 1.5 on, a name that is
+	// not ASCII comes in Unicode too, as rar does it.
 	RawName string
 	// Link is the kind of link, and Linkname its target. RAR 1.5 to 4 keep the
 	// target of a symbolic link as the data of the file, so Linkname is then
 	// empty and Open gives the target.
 	Link     LinkKind
 	Linkname string
+	// LinkDir tells that the target of the link is a directory. Only RAR 5
+	// holds it.
+	LinkDir bool
 	// Comment is the comment of the file, for a Writer. A Reader leaves it
 	// empty. File.ReadComment gives it.
 	Comment string
+	// Store tells a Writer to keep the file as it is, without packing. It suits
+	// files that are packed already. A solid archive of RAR 1.3 or 1.5 cannot
+	// have one. A Reader leaves it false.
+	Store bool
+	// SolidStart tells a Writer to start a new stream at this file, if the
+	// archive is solid. To read a file, a reader then unpacks only the files
+	// after the last start. It needs RAR 2.0. A Reader leaves it false.
+	SolidStart bool
 
 	HostOS HostOS
 	// Attributes holds the mode of Unix, or the attributes of Windows, as
 	// HostOS tells.
 	Attributes uint64
 	Dir        bool
+	// Owner is the owner of the file under Unix, or nil. RAR 2.0 and later
+	// hold it. Do not set it for a symbolic link in RAR 2.9 to 4.x, unless you
+	// need it. When rar -ow extracts such a link, the target gets mode 0777.
+	Owner *Owner
+	// ACL is the access control list of NTFS, for a Writer. A Reader leaves it
+	// empty. File.ReadACL gives it.
+	ACL []byte
 
+	// Modified is the time of the last change. RAR 5 holds the times to the
+	// nanosecond, and RAR 2.9 to 4.x to 100 ns. The formats before that hold
+	// only Modified, to two seconds, and so does a file of RAR 2.9 to 4.x with a
+	// comment. All formats before RAR 5 keep the time of the local time zone.
 	Modified time.Time
 	Created  time.Time
 	Accessed time.Time
@@ -143,7 +169,8 @@ type FileHeader struct {
 	Solid      bool
 	Encrypted  bool
 	// Version is the number of an old copy of a file, as rar -ver keeps it,
-	// or 0. Name then ends with a semicolon and the number.
+	// or 0. Name then ends with a semicolon and the number. A Writer adds them
+	// to a Name that does not have them.
 	Version uint64
 }
 

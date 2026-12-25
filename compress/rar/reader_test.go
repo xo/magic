@@ -312,6 +312,9 @@ func FuzzReader(f *testing.F) {
 		b := archive(f, &WriterOptions{Format: format, Solid: true}, sampleFiles()[:4])[0]
 		f.Add(b, uint8(len(b)/2))
 	}
+	for _, format := range []Format{RAR20, RAR29, RAR50} {
+		f.Add(bytes.Join(metaArchive(f, &WriterOptions{Format: format, Level: 1}), nil), uint8(0))
+	}
 	f.Fuzz(func(_ *testing.T, b []byte, cut uint8) {
 		volumes := [][]byte{b}
 		if n := int(cut); n > 0 && n < len(b) {
@@ -325,12 +328,19 @@ func FuzzReader(f *testing.F) {
 		start := time.Now()
 		for _, file := range r.Files[:min(len(r.Files), 20)] {
 			_, _ = file.ReadComment()
-			in, err := file.Open()
-			if err != nil {
-				continue
+			_, _ = file.ReadACL()
+			opens := []func() (io.ReadCloser, error){file.Open}
+			for _, s := range file.Streams[:min(len(file.Streams), 3)] {
+				opens = append(opens, s.Open)
 			}
-			_, _ = io.CopyN(io.Discard, in, 1<<20)
-			_ = in.Close()
+			for _, open := range opens {
+				in, err := open()
+				if err != nil {
+					continue
+				}
+				_, _ = io.CopyN(io.Discard, in, 1<<20)
+				_ = in.Close()
+			}
 			if time.Since(start) > 5*time.Second {
 				panic("reading takes too long")
 			}

@@ -9,11 +9,11 @@ package recovery
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"math"
-	"math/bits"
 	"slices"
 
 	"github.com/xo/magic/compress/rar/internal/reedsolomon"
@@ -61,26 +61,11 @@ type chunk struct {
 	last   int64
 	index  int
 	states []uint64
-}
-
-// overrun gives how many bytes after the protected ones the last data shard
-// takes in. If one shard holds an odd number of protected bytes, RAR fills its
-// last word with the byte that follows, the first of the header of the record,
-// and not with the zero that it uses elsewhere.
-func (c *chunk) overrun() int64 {
-	start := uint64((c.plan.DataShards - 1) * c.plan.GroupSize)
-	if c.protected < start {
-		return 0
-	}
-	covered := uint64(min(c.last, c.plan.GroupSize))
-	if inside := c.protected - start; covered > inside {
-		return int64(covered - inside)
-	}
-	return 0
-}
-
-func (c *chunk) sameRecord(o *chunk) bool {
-	return c.plan == o.plan && c.protected == o.protected && slices.Equal(c.states, o.states)
+	// mark is the last field of the header. rars puts the CRC-64 of the first row
+	// of parity there. The rar of RARLAB puts a running CRC-64 of the headers that
+	// it wrote there, and only wants the same value in every chunk. So nothing
+	// can be learned from it, and a chunk that is made again must repeat it.
+	mark uint64
 }
 
 // chunkScanner finds the chunks in a part of a file.
@@ -106,7 +91,7 @@ const (
 )
 
 // findChunks gives the good chunks from one offset to another, and skips what
-// is not one.
+// is not one. It gives none without an error.
 func findChunks(r io.ReaderAt, from, to int64) ([]chunk, error) {
 	s := &chunkScanner{r: r, from: from, to: to, buf: make([]byte, bufferSize)}
 	var chunks []chunk
@@ -131,9 +116,6 @@ func findChunks(r io.ReaderAt, from, to int64) ([]chunk, error) {
 		}
 		chunks = append(chunks, *c)
 		at = start + c.plan.ShardSize
-	}
-	if len(chunks) == 0 {
-		return nil, ErrChunk
 	}
 	return chunks, nil
 }
@@ -216,7 +198,7 @@ func (s *chunkScanner) chunkAt(at int64) (*chunk, error) {
 	if err != nil || !good {
 		return nil, err
 	}
-	raw := make([]byte, 8*p.DataShards)
+	raw := make([]byte, 8*p.DataShards+8)
 	if err := readAt(s.r, raw, at+0x40); err != nil {
 		return nil, err
 	}
@@ -224,6 +206,7 @@ func (s *chunkScanner) chunkAt(at int64) (*chunk, error) {
 	for i := range c.states {
 		c.states[i] = le.Uint64(raw[8*i:])
 	}
+	c.mark = le.Uint64(raw[8*p.DataShards:])
 	return c, nil
 }
 
@@ -296,234 +279,113 @@ func multiply64(a, b uint64) uint64 {
 	return product
 }
 
-// ChunkCounts gives the recovery shards that are good in the bytes from one
-// offset to another, and the number that the record had.
-func ChunkCounts(r io.ReaderAt, from, to int64) (available, expected int64, err error) {
-	chunks, err := findChunks(r, from, to)
-	if err != nil {
-		return 0, 0, err
-	}
-	return countShards(chunks), chunks[0].plan.RecoveryShards, nil
-}
-
-func countShards(chunks []chunk) int64 {
-	seen := make([]uint64, (math.MaxUint16+1)/64)
-	var n int64
-	for _, c := range chunks {
-		seen[c.index/64] |= 1 << (c.index % 64)
-	}
-	for _, word := range seen {
-		n += int64(bits.OnesCount64(word))
-	}
-	return n
-}
-
-// Repair5 repairs the first size bytes of an archive with the recovery record
-// at from to to in r, and gives the shards that were damaged. The archive has
-// readable bytes. After the protected ones, it reads only the byte that a
-// record of RAR can take in. If that is out of reach, it solves for the last
-// shard without a check.
-//
-// It fails with ErrDamage if there are fewer good chunks than damaged shards.
-func Repair5(archive io.ReaderAt, size, readable int64, r io.ReaderAt, from, to int64) ([]Patch, error) {
-	chunks, err := findChunks(r, from, to)
-	if err != nil {
-		return nil, err
-	}
-	return repair5(archive, size, readable, r, chunks, to-from)
-}
-
-func repair5(archive io.ReaderAt, size, readable int64, r io.ReaderAt, chunks []chunk, recordSize int64) ([]Patch, error) {
-	first := &chunks[0]
-	if size < 0 || first.protected != uint64(size) {
-		return nil, ErrChunk
-	}
-	for i := range chunks[1:] {
-		if !first.sameRecord(&chunks[i+1]) {
-			return nil, ErrChunk
-		}
-	}
-	p := first.plan
-	if size > p.DataShards*p.GroupSize {
-		return nil, ErrPrefix
-	}
-	covered, overrun := size, first.overrun()
-	if size+overrun <= readable {
-		covered += overrun
-	}
-	// The bytes of a shard that its CRC and the parity cover. They can go past
-	// the protected ones for the last shard alone.
-	last := p.DataShards - 1
-	length := func(i int64) int64 {
-		end := size
-		if i == last {
-			end = covered
-		}
-		return max(min(p.GroupSize, end-i*p.GroupSize), 0)
-	}
-	kept := func(i int64) int64 { return max(min(p.GroupSize, size-i*p.GroupSize), 0) }
-
-	limit := workspaceLimit(size + recordSize)
-	scratch := min(p.GroupSize, covered)
-	if err := admitSolve(p.DataShards, 0, p.GroupSize, 0, scratch, limit); err != nil {
-		return nil, err
-	}
-	buf := make([]byte, bufferSize)
-	var damaged []int
-	for i := range p.DataShards {
-		var state uint64
-		start := i * p.GroupSize
-		err := each(archive, start, start+length(i), buf, func(b []byte) { state = UpdateState64(state, b) })
-		if err != nil {
-			return nil, err
-		}
-		if state != first.states[i] {
-			damaged = append(damaged, int(i))
-		}
-	}
-	if len(damaged) == 0 {
-		return nil, nil
-	}
-	if len(damaged) > len(chunks) {
-		return nil, fmt.Errorf("%w: %d damaged shards and %d good chunks", ErrDamage, len(damaged), len(chunks))
-	}
-	var output int64
-	for _, i := range damaged {
-		output += (kept(int64(i)) + 1) &^ 1
-	}
-	if err := admitSolve(p.DataShards, int64(len(damaged)), p.GroupSize, output, scratch, limit); err != nil {
-		return nil, err
-	}
-
-	volumes := make([]Volume, p.DataShards)
-	for i := range volumes {
-		volumes[i] = section(archive, int64(i)*p.GroupSize, length(int64(i)))
-	}
-	patches := make([]Patch, len(damaged))
-	rows, parity := make([]int, len(damaged)), make([]Volume, len(damaged))
-	for i, shard := range damaged {
-		volumes[shard] = Volume{}
-		patches[i] = Patch{
-			Offset: min(int64(shard)*p.GroupSize, size),
-			Data:   make([]byte, kept(int64(shard))),
-		}
-		rows[i] = chunks[i].index
-		parity[i] = section(r, chunks[i].offset+p.HeaderSize, p.GroupSize)
-	}
-	err := solve(volumes, damaged, rows, parity, p.GroupSize, func(i int, column int64, b []byte) error {
-		if data := patches[i].Data; column < int64(len(data)) {
-			copy(data[column:], b)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	// The damage can be in the byte after the protected ones alone.
-	if end := len(patches) - 1; overrun != 0 && int64(damaged[end]) == last {
-		same, err := holds(archive, patches[end], buf)
-		if err != nil {
-			return nil, err
-		}
-		if same {
-			patches = patches[:end]
-		}
-	}
-	return patches, nil
-}
-
-// holds tells whether r already has the bytes of a patch.
-func holds(r io.ReaderAt, patch Patch, buf []byte) (bool, error) {
-	same, rest := true, patch.Data
-	err := each(r, patch.Offset, patch.Offset+int64(len(rest)), buf, func(b []byte) {
-		same = same && bytes.Equal(b, rest[:len(b)])
-		rest = rest[len(b):]
-	})
-	return same, err
-}
-
 // Record is a recovery record of RAR 5 that was found by its chunks.
 type Record struct {
 	Plan Plan
 	// Protected is the bytes before the record that it protects.
 	Protected int64
-	// Start and End are where the record is. End can be past the end of a cut
-	// archive.
+	// Start and End are where the record is, with room for the chunks that are
+	// not good. End can be past the end of a cut archive.
 	Start, End int64
-	// Available is the recovery shards that are good.
-	Available int64
 
-	r          io.ReaderAt
-	chunks     []chunk
-	recordSize int64
+	r io.ReaderAt
+	// chunks are the good chunks, one for each index at most.
+	chunks []chunk
+	limit  int64
 }
 
-// FindRecord finds the recovery record in the bytes of r from one offset to
-// another. If they hold chunks of more than one record, it takes the one that
-// protects the most, because an archive stored inside this one has a smaller
-// record.
-func FindRecord(r io.ReaderAt, from, to int64) (*Record, error) {
-	return findRecord(r, from, to, from, to)
+// Available gives the number of recovery shards that are good.
+func (rec *Record) Available() int64 { return int64(len(rec.chunks)) }
+
+// recordKey tells the chunks of one record from those of another.
+type recordKey struct {
+	plan      Plan
+	protected uint64
+	last      int64
+	mark      uint64
+	states    uint64
 }
 
-// findRecord takes only the chunks that start from within to end.
-func findRecord(r io.ReaderAt, from, to, within, end int64) (*Record, error) {
+func (c *chunk) key() recordKey {
+	var sum uint64
+	var b [8]byte
+	for _, state := range c.states {
+		binary.LittleEndian.PutUint64(b[:], state)
+		sum = UpdateState64(sum, b[:])
+	}
+	return recordKey{plan: c.plan, protected: c.protected, last: c.last, mark: c.mark, states: sum}
+}
+
+// FindRecords finds the recovery records in the bytes of r from one offset to
+// another, by their chunks alone. The one that protects the most comes first. An
+// archive that is stored inside another has a smaller record. It gives none
+// without an error.
+//
+// rars takes only the record that protects the most.
+func FindRecords(r io.ReaderAt, from, to int64) ([]*Record, error) {
 	found, err := findChunks(r, from, to)
 	if err != nil {
 		return nil, err
 	}
-	var most uint64
-	found = slices.DeleteFunc(found, func(c chunk) bool { return c.offset < within || c.offset >= end })
-	for i := range found {
-		most = max(most, found[i].protected)
+	var records []*Record
+	byKey := make(map[recordKey]*Record)
+	for _, c := range found {
+		p := c.plan
+		start := c.offset - int64(c.index)*p.ShardSize
+		if c.protected > uint64(math.MaxInt64) || int64(c.protected) > p.DataShards*p.GroupSize || start < from {
+			continue
+		}
+		key := c.key()
+		rec := byKey[key]
+		if rec == nil {
+			rec = &Record{Plan: p, Protected: int64(c.protected), r: r}
+			byKey[key] = rec
+			records = append(records, rec)
+		} else {
+			// Every chunk repeats the states. One copy is enough.
+			c.states = rec.chunks[0].states
+		}
+		rec.chunks = append(rec.chunks, c)
+		rec.limit += p.ShardSize
 	}
-	found = slices.DeleteFunc(found, func(c chunk) bool { return c.protected != most })
-	if len(found) == 0 {
-		return nil, ErrChunk
+	for _, rec := range records {
+		rec.limit = workspaceLimit(rec.Protected + rec.limit)
+		slices.SortStableFunc(rec.chunks, func(a, b chunk) int { return a.index - b.index })
+		rec.chunks = slices.CompactFunc(rec.chunks, func(a, b chunk) bool { return a.index == b.index })
+		// Bytes can be missing inside the record too, so each end goes by the
+		// chunk that is next to it.
+		first, last := &rec.chunks[0], &rec.chunks[len(rec.chunks)-1]
+		rec.Start = first.offset - int64(first.index)*rec.Plan.ShardSize
+		rec.End = last.offset + (rec.Plan.RecoveryShards-int64(last.index))*rec.Plan.ShardSize
 	}
-	if most > math.MaxInt64 {
-		return nil, ErrPlan
-	}
-	rec := &Record{
-		Plan: found[0].plan, Protected: int64(most), Start: -1,
-		Available: countShards(found), r: r, chunks: found,
-	}
-	for i := range found {
-		c := &found[i]
-		rec.recordSize += c.plan.ShardSize
-		start := c.offset - int64(c.index)*rec.Plan.ShardSize
-		if start >= from && (rec.Start < 0 || start < rec.Start) {
-			rec.Start = start
+	slices.SortStableFunc(records, func(a, b *Record) int { return cmp.Compare(b.Protected, a.Protected) })
+	return records, nil
+}
+
+// InPlace tells whether every chunk is good and where it belongs, inside the
+// size bytes of an archive.
+func (rec *Record) InPlace(size int64) bool {
+	for i, c := range rec.chunks {
+		if c.offset != rec.Start+int64(i)*rec.Plan.ShardSize {
+			return false
 		}
 	}
-	if rec.Start < 0 {
-		return nil, ErrChunk
-	}
-	rec.End = rec.Start + rec.Plan.RecoveryShards*rec.Plan.ShardSize
-	return rec, nil
+	return rec.whole() && rec.End <= size
 }
 
-// Repair repairs the protected bytes of an archive that has size bytes, as
-// Repair5 does.
-func (rec *Record) Repair(archive io.ReaderAt, size int64) ([]Patch, error) {
-	return repair5(archive, rec.Protected, size, rec.r, rec.chunks, rec.recordSize)
-}
+func (rec *Record) whole() bool { return rec.Available() == rec.Plan.RecoveryShards }
 
-// Complete tells whether every chunk is good and inside the size bytes of an
-// archive.
-func (rec *Record) Complete(size int64) bool {
-	return rec.Available == rec.Plan.RecoveryShards && rec.End <= size
-}
-
-// CanRebuild tells whether a repair of an archive of size bytes makes the whole
-// record again. rars does not do that for a record that is large next to the
+// CanRewrite tells whether Rewrite can make the whole record again for an
+// archive of size bytes. rars does not make a record that is large next to the
 // archive, or that has more than 256 MiB of parity, and this package follows.
-func (rec *Record) CanRebuild(size int64) bool {
+func (rec *Record) CanRewrite(size int64) bool {
+	if rec.whole() {
+		return true
+	}
 	p := rec.Plan
 	payload, err := p.PayloadSize()
 	parity := p.RecoveryShards * p.GroupSize
-	if err != nil || parity > maxRebuild || rec.Protected > p.GroupSize*p.DataShards {
+	if err != nil || parity > maxRebuild {
 		return false
 	}
 	need := 2*p.DataShards*p.RecoveryShards + parity + p.RecoveryShards*bufferCost +
@@ -531,182 +393,26 @@ func (rec *Record) CanRebuild(size int64) bool {
 	return need <= workspaceLimit(size)
 }
 
-// Report tells what a repair of an archive changed.
-type Report struct {
-	// Changed tells whether the output differs from the input.
-	Changed bool
-	// DataRepaired tells whether protected bytes changed.
-	DataRepaired bool
-	// RecordRebuilt tells whether the recovery record was made again.
-	RecordRebuilt bool
-	// EndRebuilt tells whether the end header was made again.
-	EndRebuilt bool
-	// Available and Expected are the good recovery shards and all of them.
-	Available, Expected int64
-}
-
-// maxCutEnd is the size of an encrypted end header of RAR 5. Fewer bytes after
-// a record can be the start of an end header.
-const maxCutEnd = 32
-
-// EndHeader makes the end header of an archive that was cut. It gets the
-// repaired archive up to the end of the recovery record, and the fewer than 32
-// bytes that follow. It gives nil if these are no end header that was cut, and
-// then they stay.
-type EndHeader func(archive io.ReaderAt, size int64, tail []byte) ([]byte, error)
-
-// WriteRepaired writes the repaired archive, which has size bytes before the
-// repair. It repairs the protected bytes, and makes the record again if chunks
-// are missing and CanRebuild allows it. The function end can be nil. Every check
-// is made before the first write.
-func (rec *Record) WriteRepaired(w io.Writer, archive io.ReaderAt, size int64, end EndHeader) (Report, error) {
-	report := Report{Available: rec.Available, Expected: rec.Plan.RecoveryShards}
-	if rec.Protected > size || rec.Start < rec.Protected {
-		return report, ErrChunk
-	}
-	patches, err := rec.Repair(archive, size)
-	if err != nil {
-		return report, err
-	}
-	buf := make([]byte, bufferSize)
-	for _, patch := range patches {
-		same, err := holds(archive, patch, buf)
-		if err != nil {
-			return report, err
-		}
-		report.DataRepaired = report.DataRepaired || !same
-	}
-	complete := rec.Complete(size)
-	report.RecordRebuilt = !complete && rec.CanRebuild(size)
-
-	repaired := Patched(archive, patches)
-	rebuild := func(w io.Writer) error {
-		_, err := EncodeRecord(w, repaired, rec.Protected, rec.Plan, EncodeOptions{Memory: maxRebuild})
+// Rewrite writes the whole record. If chunks are missing, it makes the record
+// again. The body holds the protected bytes, and at least one byte after them if
+// the last shard goes past them.
+func (rec *Record) Rewrite(w io.Writer, body io.ReaderAt, o EncodeOptions) error {
+	if !rec.whole() {
+		start := (rec.Plan.DataShards - 1) * rec.Plan.GroupSize
+		covered := max(rec.Protected, start+rec.length(rec.Plan.DataShards-1))
+		_, err := encodeRecord(w, body, rec.Protected, covered, rec.Plan, &rec.chunks[0].mark, o)
 		return err
 	}
-	// The end header is made from the whole archive, so the record is held for
-	// it.
-	var record *Memory
-	var endHeader []byte
-	if (complete || report.RecordRebuilt) && size-rec.End < maxCutEnd && end != nil {
-		whole := repaired
-		if report.RecordRebuilt {
-			var b bytes.Buffer
-			if err := rebuild(&b); err != nil {
-				return report, err
-			}
-			record = &Memory{data: b.Bytes()}
-			whole = &joined{archive: repaired, record: record, start: rec.Start}
-		}
-		tail := make([]byte, max(size-rec.End, 0))
-		if err := readAt(archive, tail, rec.End); err != nil {
-			return report, err
-		}
-		if endHeader, err = end(whole, rec.End, tail); err != nil {
-			return report, err
-		}
-		report.EndRebuilt = endHeader != nil
-	}
-
-	recordChanged := false
-	if !report.RecordRebuilt {
-		stop := size
-		if report.EndRebuilt {
-			stop = rec.End
-		}
-		if err := copyRange(w, repaired, 0, stop, buf); err != nil {
-			return report, err
-		}
-	} else {
-		if err := copyRange(w, repaired, 0, rec.Start, buf); err != nil {
-			return report, err
-		}
-		c := &comparer{w: w, r: archive, at: rec.Start, size: size, buf: buf, same: true}
-		if record != nil {
-			_, err = c.Write(record.Bytes())
-		} else {
-			err = rebuild(c)
-		}
-		if err != nil {
-			return report, err
-		}
-		recordChanged = !c.same
-		if !report.EndRebuilt {
-			if err := copyRange(w, archive, rec.End, size, buf); err != nil {
-				return report, err
-			}
+	buf := make([]byte, bufferSize)
+	for _, c := range rec.chunks {
+		if err := copyRange(w, rec.r, c.offset, c.offset+c.plan.ShardSize, buf); err != nil {
+			return err
 		}
 	}
-	if report.EndRebuilt {
-		if _, err := w.Write(endHeader); err != nil {
-			return report, err //nolint:wrapcheck // the error of the reader or the output, as it is
-		}
-	}
-	report.Changed = report.DataRepaired || recordChanged || report.EndRebuilt
-	return report, nil
+	return nil
 }
 
-// comparer writes to w, and tells whether r already had the same bytes.
-type comparer struct {
-	w        io.Writer
-	r        io.ReaderAt
-	at, size int64
-	buf      []byte
-	same     bool
-}
-
-func (c *comparer) Write(p []byte) (int, error) {
-	if c.same && int64(len(p)) > c.size-c.at {
-		c.same = false
-	}
-	if c.same {
-		var err error
-		if c.same, err = holds(c.r, Patch{Offset: c.at, Data: p}, c.buf); err != nil {
-			return 0, err
-		}
-	}
-	c.at += int64(len(p))
-	return c.w.Write(p) //nolint:wrapcheck // the error of the reader or the output, as it is
-}
-
-// joined reads an archive with another recovery record from start on.
-type joined struct {
-	archive io.ReaderAt
-	record  *Memory
-	start   int64
-}
-
-func (j *joined) ReadAt(p []byte, off int64) (int, error) {
-	if off >= j.start {
-		return j.record.ReadAt(p, off-j.start)
-	}
-	n := min(int64(len(p)), j.start-off)
-	done, err := j.archive.ReadAt(p[:n], off)
-	if int64(done) < n || n == int64(len(p)) {
-		return done, err //nolint:wrapcheck // the error of the reader, as it is
-	}
-	more, err := j.record.ReadAt(p[n:], 0)
-	return done + more, err
-}
-
-// RepairOptions says what the caller of RepairArchive5 knows.
-type RepairOptions struct {
-	// Start and End are the bytes where a parsed header says that the record is.
-	// If End is zero, the repair looks everywhere.
-	Start, End int64
-	// EndHeader makes an end header that is missing. It can be nil.
-	EndHeader EndHeader
-}
-
-// RepairArchive5 finds the recovery record in an archive of size bytes by its
-// chunks, without a look at the headers, and writes the repaired archive.
-func RepairArchive5(w io.Writer, archive io.ReaderAt, size int64, o RepairOptions) (Report, error) {
-	if o.End == 0 {
-		o.Start, o.End = 0, size
-	}
-	rec, err := findRecord(archive, 0, size, o.Start, o.End)
-	if err != nil {
-		return Report{}, err
-	}
-	return rec.WriteRepaired(w, archive, size, o.EndHeader)
+// LastGood gives the offset after the last good chunk.
+func (rec *Record) LastGood() int64 {
+	return rec.chunks[len(rec.chunks)-1].offset + rec.Plan.ShardSize
 }

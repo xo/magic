@@ -99,6 +99,7 @@ type file15 struct {
 	salt             *[8]byte
 	comment          []byte // The comment block in the header, or nil.
 	ext              []byte // The times.
+	subdata          []byte // The fields of a service.
 	off              int64  // Where the data starts in the file.
 }
 
@@ -124,7 +125,14 @@ type volume15 struct {
 	files    []*file15
 	comment  *comment15 // The first comment block, or nil.
 	service  *file15    // The comment of RAR 3, or nil.
+	services []*file15  // The other services that belong to a file.
+	// fileOf holds, for each of the services, the number of files before it.
+	fileOf   []int
 	recovery int64
+	// protected is the size of what the recovery record covers, and parity the
+	// number of its sectors.
+	protected, parity int64
+	after             []after15
 
 	hasEnd     bool
 	nextVolume bool
@@ -409,8 +417,29 @@ func (p *parser15) parseBlocks(v *volume15, pos int64) error {
 			if f.name == "RR" {
 				v.setRecovery(p.sfx + pos)
 			}
-			if next <= p.size && f.name == "CMT" && v.service == nil {
+			if next > p.size {
+				break
+			}
+			if f.name == "CMT" && v.service == nil {
 				v.service = f
+				break
+			}
+			v.keepAfter(f)
+			switch f.name {
+			case serviceOwner, serviceACL, serviceStream:
+				v.addService(f)
+			}
+		case head15Sub:
+			if next <= p.size {
+				v.after = append(v.after, after15{files: len(v.files), sub: b, off: p.sfx + next - b.add})
+			}
+			// RAR 2.0 has no encrypted headers.
+			if n := ownerNames(padded(b.head)); n > 0 && !p.encrypted && next <= p.size {
+				names, err := p.read(pos+int64(len(b.head)), int64(n))
+				if err != nil {
+					return err
+				}
+				v.addService(ownerOf15(b.head, names))
 			}
 		case head15Comment:
 			if next > p.size {
@@ -428,6 +457,9 @@ func (p *parser15) parseBlocks(v *volume15, pos int64) error {
 			}
 		case head15Protect:
 			v.setRecovery(p.sfx + pos)
+			if len(b.head) >= 14 {
+				v.protected, v.parity = pos, int64(binary.LittleEndian.Uint16(b.head[12:]))
+			}
 		case head15End:
 			if next <= p.size {
 				v.parseEnd(b)
@@ -451,6 +483,12 @@ func (v *volume15) setRecovery(off int64) {
 	if v.recovery == 0 {
 		v.recovery = off
 	}
+}
+
+// addService adds a service that belongs to the file before it.
+func (v *volume15) addService(f *file15) {
+	v.services = append(v.services, f)
+	v.fileOf = append(v.fileOf, len(v.files))
 }
 
 func (v *volume15) parseEnd(b *block15) {
@@ -555,6 +593,9 @@ func parseFile15(b *block15) (*file15, error) {
 	}
 	f.name = decodeName15(h[at:at+name], b.flags&file15Unicode != 0)
 	at += name
+	if b.kind == head15NewSub && (f.name == serviceOwner || f.name == serviceACL || f.name == serviceStream) {
+		return f, f.splitService(h[at:])
+	}
 	if b.flags&file15Salt != 0 {
 		if at+8 > len(h) {
 			return nil, fault(ErrFormat, "a salt goes past its header")

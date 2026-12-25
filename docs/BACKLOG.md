@@ -130,21 +130,34 @@ Phases 2 to 4 found these. None of them changes an answer of the gates.
 
 ## RAR archives
 
-28. One field in the recovery record of RAR 5, the last 8 bytes of the header
-    of each chunk, has another value than rar of RARLAB gives it. The writer
-    copies rars there. rar repairs the archives all the same. No test compares
-    the lock of RAR 1.3 to 4.x with an old `rar`. Source: D75.
-29. `compress/rar` has no function that repairs an archive.
-    `internal/recovery` repairs data with the recovery records of RAR 2.0 to 7
-    and with `.rev` volumes, and only its tests use that part. Source: D74.
-30. `WriterOptions` has no choice of the method and the filters, which rars
-    has. `internal/pack` and `internal/pack50` can take them. Source: D74.
+28. No test compares the lock of RAR 1.3 to 4.x with an old `rar`.
+    Source: D75.
+29. rar 7.30 reports errors for a comment of a file in RAR 1.5 to 4.x that
+    `compress/rar` writes. rars writes the same bytes. Find a form that rar
+    accepts. Source: D76.
+30. No test reads the streams and the access control lists that
+    `compress/rar` writes with rar on Windows. rar on Linux skips them.
+    Source: D76.
 31. A solid archive of RAR 1.3 or 1.5 at level 5, or at the default level, can
     hold a file that no program can unpack. The writer copies this fault of
     rars. When rars fixes it, port the fix. Source: D74.
-32. Not every option of the writer is compared with rars for files over
-    64 MiB. In RAR 2.9, level 4 and PPMd in a solid archive are left.
-    Distances over 4 GiB, which RAR 7 has, are not tested either. Source: D74.
+32. No test makes the writer use distances over 4 GiB, which RAR 7 has. The
+    writer needs about 22 GiB of memory for them. The reader was tested on
+    2026-12-25 with an archive of rar 7.30. Source: D74.
+33. In a solid archive of RAR 2.0 to 4.x, a new file after `Writer.Copy`
+    starts a new stream. rar goes on from the files before it, so its archive
+    can be smaller. Source: D76.
+34. `compress/rar` skips the blocks of RAR 2.x for the streams and the access
+    control lists of NTFS. No sample or public description of them was found.
+    Source: D76.
+35. `Repair` cannot use an encrypted recovery record of RAR 2.9 to 4.x, or
+    make an archive of these formats again if its headers are encrypted.
+    Source: D76.
+36. `Repair` fails in one known case where rar works: a recovery record of
+    RAR 2.0 to 4.x, with missing bytes and a damaged part in one group of
+    parity. Source: D76.
+37. `compress/rar` packs on one thread. rar and rars can use several, and
+    rars then writes other bytes for some archives. Source: D74.
 
 ## The binary walker
 

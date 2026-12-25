@@ -42,6 +42,9 @@ func (r *Reader) addVolume50(set *volumeSet, i int, vol Volume, off int64) error
 		r.Locked = v.flags&main50Locked != 0
 		r.Volume = v.flags&main50Volume != 0
 		r.RecoveryOffset = v.recovery
+		r.Name, r.Created = v.name, v.created
+		r.VolumeNumber = volumeNumber(v.number)
+		r.setOrigin50(v)
 		set.number, set.numbered = v.number, true
 	} else {
 		set.number++
@@ -59,14 +62,16 @@ func (r *Reader) addVolume50(set *volumeSet, i int, vol Volume, off int64) error
 		}
 		if n := v.fileOf[j]; n > 0 {
 			if comments[n-1] == nil {
-				comments[n-1] = r.comment50(vol.R, s)
+				comments[n-1] = r.comment50([]part{{r: vol.R, off: s.off, size: s.size}}, s)
 			}
 			continue
 		}
 		if r.comment == nil && len(set.files) == 0 {
-			r.comment = r.comment50(vol.R, s)
+			r.comment = r.comment50([]part{{r: vol.R, off: s.off, size: s.size}}, s)
 		}
 	}
+	done := r.addServices50(set, vol.R, v, 0, 0)
+	r.trail50(set, v, 0)
 	for j, h := range v.files {
 		f := r.file50(vol.R, h)
 		f.comment = comments[j]
@@ -84,6 +89,8 @@ func (r *Reader) addVolume50(set *volumeSet, i int, vol Volume, off int64) error
 			}
 			return c.join(first, h)
 		})
+		done = r.addServices50(set, vol.R, v, done, j+1)
+		r.trail50(set, v, j+1)
 	}
 	return nil
 }
@@ -105,6 +112,7 @@ func (r *Reader) file50(src io.ReaderAt, h *file50) *File {
 			Solid:      h.solid(),
 			Encrypted:  h.crypt != nil,
 			Version:    h.version,
+			Owner:      h.owner,
 		},
 		parts: []part{{r: src, off: h.off, size: h.size}},
 	}
@@ -134,6 +142,7 @@ func (r *Reader) file50(src io.ReaderAt, h *file50) *File {
 	}
 	if h.hasRedir {
 		f.Linkname = decodeName50(h.target)
+		f.LinkDir = h.redirFlag&1 != 0
 		switch h.redir {
 		case 1:
 			f.Link = LinkSymlink
@@ -160,13 +169,13 @@ func (h *file50) declared() int64 {
 
 // comment50 gives a function that reads the comment of a service header. RAR
 // does not check its checksum.
-func (r *Reader) comment50(src io.ReaderAt, h *file50) func() ([]byte, error) {
+func (r *Reader) comment50(parts []part, h *file50) func() ([]byte, error) {
 	return func() ([]byte, error) {
 		plain := *h
 		plain.fileFlags &^= file50CRC32 | file50Directory
 		plain.hasHash = false
 		c := &coder50{r: r, first: &plain, last: &plain}
-		f := &File{r: r, parts: []part{{r: src, off: h.off, size: h.size}}, coder: c}
+		f := &File{r: r, parts: parts, coder: c}
 		st, err := c.open(f, new(session))
 		if err != nil {
 			return nil, err

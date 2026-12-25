@@ -8,6 +8,7 @@
 package recovery
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/binary"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"io"
 	"math"
 	"math/bits"
+	"slices"
 )
 
 // The recovery record of RAR 2.0 to 4.x cuts what it protects into sectors of
@@ -106,8 +108,6 @@ func ProtectHeader(size, parity int64) ([]byte, error) {
 	return h, nil
 }
 
-const protectMark = "Protect!"
-
 // ServiceExtra gives the extra field of the RR service header that comes before
 // the data of a RAR 3.x record. It fails with ErrRecordSize if the field cannot
 // hold the record.
@@ -115,7 +115,7 @@ func ServiceExtra(size, parity int64) ([]byte, error) {
 	if parity > math.MaxUint32 {
 		return nil, ErrRecordSize
 	}
-	extra := append(make([]byte, 0, 20), "Protect+"...)
+	extra := append(make([]byte, 0, 20), serviceMark...)
 	extra = binary.LittleEndian.AppendUint32(extra, uint32(parity))
 	return binary.LittleEndian.AppendUint64(extra, uint64(sectorsOf(size))), nil
 }
@@ -251,130 +251,530 @@ func (s *sectorReader) run(from, to int64, visit func(int64, []byte)) error {
 	return nil
 }
 
-// ProtectRecord is what the PROTECT_HEAD block of a RAR 2.x record says.
-type ProtectRecord struct {
-	// Offset is where the block starts, after the signature of the archive.
-	Offset int64
-	// Parity and Sectors are the parity sectors and the protected ones.
-	Parity  uint16
-	Sectors uint32
-	Mark    [8]byte
+// SectorRecord is the recovery record of an archive of RAR 2.0 to 4.x. The
+// archive starts at its signature, after any program that extracts it.
+type SectorRecord struct {
+	// Header is where the header of the record starts in the archive. The record
+	// protects what is before it.
+	Header int64
+	// Sectors and Parity are the protected sectors and the parity sectors.
+	Sectors, Parity int64
+	// Data holds the tags and the parity sectors, unpacked. If the archive is
+	// cut, parity sectors at its end can be missing.
+	Data Volume
 }
 
-// RepairProtect repairs an archive of size bytes with its RAR 2.x record. The
-// data of the record is the recordSize bytes of r. The archive starts at its
-// signature, after any self-extracting module.
-func RepairProtect(archive io.ReaderAt, size int64, p ProtectRecord, r io.ReaderAt, recordSize int64) ([]Patch, error) {
-	if p.Parity == 0 {
-		return nil, fmt.Errorf("%w: it has no parity sectors", ErrRecord)
-	}
-	if string(p.Mark[:]) != protectMark {
+const protectMark = "Protect!"
+
+// ParseProtect reads the header of a record of RAR 2.x. The header starts at an
+// offset of the archive, and its data has dataSize bytes.
+func ParseProtect(header []byte, offset, dataSize int64) (*SectorRecord, error) {
+	if len(header) < protectHeadSize || string(header[18:26]) != protectMark {
 		return nil, fmt.Errorf("%w: its mark is wrong", ErrRecord)
 	}
-	protected := int64(p.Sectors) * Sector
-	if protected > size {
-		return nil, fmt.Errorf("%w: it protects more than the archive", ErrRecord)
+	rec := &SectorRecord{
+		Header:  offset,
+		Parity:  int64(binary.LittleEndian.Uint16(header[12:])),
+		Sectors: int64(binary.LittleEndian.Uint32(header[14:])),
 	}
-	if recordSize != RecordSize3(protected, int64(p.Parity)) {
+	if dataSize != rec.Sectors*tagSize+rec.Parity*Sector {
 		return nil, fmt.Errorf("%w: its size does not match its header", ErrRecord)
 	}
-	// RAR 2.50 and 2.90 count a last short sector, which runs into the block
-	// itself. Zeros take the place of the block, as in the record of RAR 3.
-	return repairSectors(archive, min(protected, p.Offset), int64(p.Parity), int64(p.Sectors), r)
+	return rec, nil
 }
 
-// RepairService repairs an archive with its RAR 3.x record, which protects the
-// size bytes before its header. The data of the record is the recordSize bytes
-// of r, unpacked. The archive starts at its signature, after any
-// self-extracting module.
-func RepairService(archive io.ReaderAt, size int64, r io.ReaderAt, recordSize int64) ([]Patch, error) {
-	if size <= 0 {
-		return nil, fmt.Errorf("%w: it protects nothing", ErrRecord)
+const serviceMark = "Protect+"
+
+// ParseService reads the extra field of the RR service header of a record of RAR
+// 3.x. The header starts at an offset of the archive, and its data has dataSize
+// bytes once it is unpacked.
+func ParseService(extra []byte, offset, dataSize int64) (*SectorRecord, error) {
+	if len(extra) < 20 || string(extra[:8]) != serviceMark {
+		return nil, fmt.Errorf("%w: its mark is wrong", ErrRecord)
 	}
-	sectors := sectorsOf(size)
-	parity := recordSize - sectors*tagSize
-	if parity <= 0 || parity%Sector != 0 {
-		return nil, fmt.Errorf("%w: its size does not match the archive", ErrRecord)
+	parity, sectors := binary.LittleEndian.Uint32(extra[8:]), binary.LittleEndian.Uint64(extra[12:])
+	if sectors > math.MaxInt64/Sector || dataSize != int64(sectors)*tagSize+int64(parity)*Sector {
+		return nil, fmt.Errorf("%w: its size does not match its header", ErrRecord)
 	}
-	return repairSectors(archive, size, parity/Sector, sectors, r)
+	return &SectorRecord{Header: offset, Parity: int64(parity), Sectors: int64(sectors)}, nil
 }
 
-// repairSectors finds damaged sectors by their tags, and makes each again from
-// its parity sector and the others with the same one. The errors come in the
-// order of rars: too much damage, two damaged sectors with the same parity
-// sector, and then a sector that does not have its tag after the repair.
-func repairSectors(archive io.ReaderAt, size, parity, tagCount int64, record io.ReaderAt) ([]Patch, error) {
-	s := &sectorReader{r: archive, size: size, slots: parity, buf: make([]byte, 4*bufferSize)}
-	tags := io.NewSectionReader(record, 0, tagCount*tagSize)
-	tagBuf := make([]byte, tagSize*len(s.buf)/Sector)
+const (
+	// maxSearched is the most sectors that a search for moved ones takes.
+	maxSearched = 1 << 22
+	// indexBits is the part of a key of the search that holds a sector.
+	indexBits = 22
+	// solveBatch is the sectors that Solve holds in memory at once.
+	solveBatch = 8 << 20 / Sector
+)
 
-	type repair struct {
-		sector int64
-		want   uint16
-		data   []byte
+// Sectors is the sectors that a recovery record of RAR 2.0 to 4.x protects.
+type Sectors struct {
+	Pieces
+
+	rec  *SectorRecord
+	tags []byte
+	// open tells that Size is not known yet, and holds the most that it can be.
+	open bool
+	// Short is another size that the protected bytes can have, or 0. The last
+	// sector was made again, and it ends in zeros or fills up with them.
+	Short  int64
+	padded [Sector]byte
+}
+
+// Locate looks for the sectors of the record in an archive of size bytes. If two
+// sectors with the same parity sector are damaged, it looks for sectors that
+// moved, because bytes went missing or came in between.
+func (rec *SectorRecord) Locate(archive io.ReaderAt, size int64) (*Sectors, error) {
+	// The tags are in the file, so they bound the memory.
+	if rec.Sectors <= 0 || rec.Parity <= 0 || rec.Data.Size < rec.Sectors*tagSize || rec.Sectors*tagSize > math.MaxInt/8 {
+		return nil, fmt.Errorf("%w: it is cut, or protects nothing", ErrRecord)
 	}
-	var damaged []*repair
-	bySlot := make(map[int64]*repair)
-	var count int64
-	shared := false
-	var failed error
-	var have []byte
-	err := s.each(0, parity, func(i int64, sector []byte) {
-		if failed != nil || count > parity {
+	s := &Sectors{rec: rec, tags: make([]byte, rec.Sectors*tagSize)}
+	if err := readAt(rec.Data.R, s.tags, 0); err != nil {
+		return nil, err
+	}
+	s.Pieces = Pieces{
+		// RAR 2.50 and 2.90 count a last short sector, which runs into the
+		// header of the record. Zeros take its place, as in RAR 3.
+		Size:    min(rec.Sectors*Sector, rec.Header),
+		archive: archive, total: size, unit: Sector, at: make([]int64, rec.Sectors),
+	}
+	slots := make([]uint8, min(rec.Parity, rec.Sectors))
+	crowded := false
+	r := &sectorReader{r: archive, size: s.Size, slots: rec.Parity, buf: make([]byte, 4*bufferSize)}
+	inside := min(sectorsOf(s.Size), rec.Sectors)
+	visit := func(i int64, sector []byte) {
+		if tagOf(sector) == s.tag(i) {
+			s.at[i] = i * Sector
 			return
 		}
-		if len(have) == 0 {
-			have = tagBuf[:min(int64(len(tagBuf)), (tagCount-i)*tagSize)]
-			if failed = readAt(tags, have, i*tagSize); failed != nil {
-				return
+		s.at[i] = lost
+		s.Damaged++
+		slot := &slots[i%rec.Parity]
+		crowded = crowded || *slot != 0
+		*slot = 1
+	}
+	if err := r.run(0, inside, visit); err != nil {
+		return nil, err
+	}
+	for i := inside; i < rec.Sectors; i++ {
+		s.at[i] = lost
+		s.Damaged++
+		crowded = true
+	}
+	if !crowded || rec.Sectors > maxSearched {
+		return s, nil
+	}
+	if err := s.search(); err != nil {
+		return nil, err
+	}
+	if err := s.settle(); err != nil {
+		return nil, err
+	}
+	if s.Moved > 0 {
+		s.guess()
+	}
+	return s, nil
+}
+
+func tagOf(sector []byte) uint16 { return uint16(^crc32.ChecksumIEEE(sector)) }
+
+func (s *Sectors) tag(i int64) uint16 { return binary.LittleEndian.Uint16(s.tags[i*tagSize:]) }
+
+// holds tells whether the bytes at an offset can be a sector.
+func (s *Sectors) holds(i, at int64) (bool, error) {
+	if at < 0 || at+Sector > s.total {
+		return false, nil
+	}
+	if err := readAt(s.archive, s.padded[:], at); err != nil {
+		return false, err
+	}
+	return tagOf(s.padded[:]) == s.tag(i), nil
+}
+
+// search looks for a run of whole sectors at every offset. A tag has 16 bits, so
+// one alone says little. A run of three or four is not chance.
+func (s *Sectors) search() error {
+	count := s.rec.Sectors
+	run := int64(3)
+	if count > 1<<12 {
+		run = 4
+	}
+	if count < run {
+		return nil
+	}
+	mask := ^uint64(0) >> (64 - 16*run)
+	// The top bits of a key are a hash of the tags, and the rest is the sector.
+	hash := func(tags uint64) uint64 { return tags * 0x9e3779b97f4a7c15 &^ (1<<indexBits - 1) }
+	keys := make([]uint64, 0, count)
+	likely := make([]uint64, 1<<20/64)
+	var tags uint64
+	for i := range count {
+		tags = (tags<<16 | uint64(s.tag(i))) & mask
+		if first := i + 1 - run; first >= 0 {
+			key := hash(tags)
+			keys = append(keys, key|uint64(first))
+			likely[key>>50] |= 1 << (key >> 44 & 63)
+		}
+	}
+	slices.Sort(keys)
+
+	// The state of a sector less that of its first byte, once that goes out.
+	var out [256]uint32
+	table := crc32.IEEETable
+	zeros := func(state uint32) uint32 {
+		for range Sector {
+			state = table[byte(state)] ^ state>>8
+		}
+		return state
+	}
+	for b := range out {
+		out[b] = zeros(table[b])
+	}
+	start := zeros(^uint32(0))
+	// The tags of the sectors that end at each offset, modulo a sector.
+	var ends [Sector]uint64
+	buf := make([]byte, Sector+bufferSize)
+	var state uint32
+	for at := int64(0); at < s.total; at += bufferSize {
+		copy(buf, buf[bufferSize:])
+		in := buf[Sector:][:min(bufferSize, s.total-at)]
+		if err := readAt(s.archive, in, at); err != nil {
+			return err
+		}
+		for i, b := range in {
+			state = table[byte(state)^b] ^ state>>8 ^ out[buf[i]]
+			end := at + int64(i) + 1
+			tags := (ends[end%Sector]<<16 | uint64(uint16(state^start))) & mask
+			ends[end%Sector] = tags
+			key := hash(tags)
+			if likely[key>>50]>>(key>>44&63)&1 == 0 || end < run*Sector {
+				continue
+			}
+			for n, _ := slices.BinarySearch(keys, key); n < len(keys) && keys[n]&^(1<<indexBits-1) == key; n++ {
+				first := int64(keys[n] & (1<<indexBits - 1))
+				if s.at[first] != lost && s.at[first+run-1] != lost {
+					continue
+				}
+				for j := range run {
+					if uint16(tags>>(16*(run-1-j))) != s.tag(first+j) {
+						break
+					}
+					s.place(first+j, end-(run-j)*Sector)
+				}
+				// Sectors that are the same have many places. One is enough.
+				break
 			}
 		}
-		want := binary.LittleEndian.Uint16(have)
-		have = have[tagSize:]
-		if uint16(^crc32.ChecksumIEEE(sector)) == want {
-			return
-		}
-		count++
-		if shared = shared || bySlot[i%parity] != nil; !shared {
-			d := &repair{sector: i, want: want}
-			damaged = append(damaged, d)
-			bySlot[i%parity] = d
-		}
-	})
-	switch {
-	case err != nil:
-		return nil, err
-	case failed != nil:
-		return nil, failed
-	case count > parity:
-		return nil, fmt.Errorf("%w: more than %d damaged sectors", ErrDamage, parity)
-	case shared:
-		return nil, fmt.Errorf("%w: two damaged sectors with the same parity sector", ErrDamage)
-	case count == 0:
-		return nil, nil
 	}
+	// The neighbors of a sector can be too few for a run.
+	for i := int64(1); i < count; i++ {
+		if err := s.extend(i, i-1, Sector); err != nil {
+			return err
+		}
+	}
+	for i := count - 2; i >= 0; i-- {
+		if err := s.extend(i, i+1, -Sector); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-	for _, d := range damaged {
-		d.data = make([]byte, Sector)
-		if err := readAt(record, d.data, tagCount*tagSize+d.sector%parity*Sector); err != nil {
-			return nil, err
+// extend looks for a sector next to its neighbor.
+func (s *Sectors) extend(i, neighbor, step int64) error {
+	if s.at[i] != lost || s.at[neighbor] == lost {
+		return nil
+	}
+	ok, err := s.holds(i, s.at[neighbor]+step)
+	if ok {
+		s.place(i, s.at[neighbor]+step)
+	}
+	return err
+}
+
+// settle finds where the protected bytes ended before some moved. The header of
+// the record moved with the last sectors.
+func (s *Sectors) settle() error {
+	last := s.rec.Sectors - 1
+	i := last
+	for i >= 0 && s.at[i] == lost {
+		i--
+	}
+	if i < 0 || s.Moved == 0 {
+		return nil
+	}
+	size := s.rec.Header - s.at[i] + i*Sector
+	if size <= last*Sector {
+		// Bytes are missing after the last sector that is there too, so nothing
+		// tells how much of the last one is protected.
+		s.Size, s.open = s.rec.Sectors*Sector, true
+		return nil
+	}
+	s.Size = min(size, s.rec.Sectors*Sector)
+	at, n := s.at[i]+(last-i)*Sector, s.Size-last*Sector
+	if s.at[last] != lost || at+n > s.total {
+		return nil
+	}
+	clear(s.padded[n:])
+	if err := readAt(s.archive, s.padded[:n], at); err != nil {
+		return err
+	}
+	if tagOf(s.padded[:]) == s.tag(last) {
+		s.place(last, at)
+	}
+	return nil
+}
+
+// End gives the offset of the first byte after the protected ones.
+func (s *Sectors) End() int64 {
+	if s.Moved == 0 {
+		return min(s.Size, s.rec.Header)
+	}
+	return min(s.Pieces.End(), s.rec.Header)
+}
+
+// Solve makes each sector that is not there, if every other sector with the same
+// parity sector is. If two are not, it can still tell them apart when the damage
+// of one ends before that of the other starts, as rar does. The parity sector
+// can be the damaged one of the two. The function create
+// gives the storage for them, of some size. Solve leaves the others, so look at
+// Missing.
+func (s *Sectors) Solve(create func(size int64) (Storage, error)) error {
+	if s.Missing() == 0 {
+		return nil
+	}
+	parity := s.rec.Parity
+	// The sectors to make with each parity sector.
+	type group struct {
+		first, second int64
+		n             int
+	}
+	groups := make(map[int64]group)
+	for i, at := range s.at {
+		if at >= 0 {
+			continue
+		}
+		g := groups[int64(i)%parity]
+		if g.n++; g.n == 1 {
+			g.first = int64(i)
+		} else {
+			g.second = int64(i)
+		}
+		groups[int64(i)%parity] = g
+	}
+	order := make([]int64, 0, len(groups))
+	room := int64(0)
+	for slot, g := range groups {
+		if g.n <= 2 && s.rec.Sectors*tagSize+(slot+1)*Sector <= s.rec.Data.Size {
+			order = append(order, slot)
+			room += int64(g.n) * Sector
 		}
 	}
-	err = s.each(0, parity, func(i int64, sector []byte) {
-		if d := bySlot[i%parity]; d != nil && d.sector != i {
-			subtle.XORBytes(d.data, d.data, sector)
+	if len(order) == 0 {
+		return nil
+	}
+	slices.Sort(order)
+	made, err := create(room)
+	if err != nil {
+		return err
+	}
+	s.made, s.slots = made, make(map[int64]int64, len(order))
+	var place int64
+	keep := func(i int64, b []byte) error {
+		if _, err := made.WriteAt(b, place); err != nil {
+			return err //nolint:wrapcheck // the error of the storage, as it is
 		}
-	})
+		if i == s.rec.Sectors-1 {
+			s.trim(i*Sector + int64(len(bytes.TrimRight(b, "\x00"))))
+		}
+		s.slots[i] = place
+		s.Solved++
+		place += Sector
+		return nil
+	}
+	for batch := range slices.Chunk(order, solveBatch) {
+		data, err := s.sum(batch)
+		if err != nil {
+			return err
+		}
+		for n, slot := range batch {
+			g, b := groups[slot], data[n*Sector:][:Sector]
+			if g.n == 1 {
+				if tagOf(b) != s.tag(g.first) {
+					if b, err = s.mend(g.first, b); err != nil {
+						return err
+					}
+				}
+				if b != nil {
+					if err := keep(g.first, b); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			first, second, err := s.split(g.first, g.second, b)
+			if err != nil {
+				return err
+			}
+			if first == nil {
+				continue
+			}
+			if err := keep(g.first, first); err != nil {
+				return err
+			}
+			if err := keep(g.second, second); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// damaged reads a sector that is not good, with zeros after the protected bytes.
+// If bytes went missing inside it, its start goes with the sector before it and
+// its end with the one after it, so there are two ways to read it.
+func (s *Sectors) damaged(i int64) ([][]byte, error) {
+	places := []int64{s.raw(i)}
+	if i+1 < s.rec.Sectors && s.at[i+1] >= 0 && s.at[i+1]-Sector != places[0] {
+		places = append(places, s.at[i+1]-Sector)
+	}
+	ways := make([][]byte, 0, len(places))
+	for _, at := range places {
+		b := make([]byte, Sector)
+		if have := min(Sector, s.Size-i*Sector, s.total-at); have > 0 && at >= 0 {
+			if err := readAt(s.archive, b[:have], at); err != nil {
+				return nil, err
+			}
+		}
+		ways = append(ways, b)
+	}
+	return ways, nil
+}
+
+// split takes two damaged sectors apart by their sum. The bytes where the sum is
+// wrong must be in two runs with a gap between them, one of each sector. The
+// tags tell which is which. There are few ways to try, so a tag of 16 bits is
+// enough. It gives nil if none fits.
+func (s *Sectors) split(i, j int64, sum []byte) (first, second []byte, err error) {
+	firsts, err := s.damaged(i)
+	if err != nil {
+		return nil, nil, err
+	}
+	seconds, err := s.damaged(j)
+	if err != nil {
+		return nil, nil, err
+	}
+	wrong := make([]byte, Sector)
+	for _, first := range firsts {
+		for _, second := range seconds {
+			subtle.XORBytes(wrong, first, second)
+			subtle.XORBytes(wrong, wrong, sum)
+			a, b := bytes.Clone(first), bytes.Clone(second)
+			if apart(a, b, wrong, func() bool { return tagOf(a) == s.tag(i) && tagOf(b) == s.tag(j) }) {
+				return a, b, nil
+			}
+		}
+	}
+	return nil, nil, nil
+}
+
+// mend makes a sector whose parity sector or tag is damaged too, from what the
+// parity gives. It gives nil if it cannot.
+func (s *Sectors) mend(i int64, sum []byte) ([]byte, error) {
+	ways, err := s.damaged(i)
 	if err != nil {
 		return nil, err
 	}
-	patches := make([]Patch, len(damaged))
-	for i, d := range damaged {
-		if uint16(^crc32.ChecksumIEEE(d.data)) != d.want {
-			return nil, fmt.Errorf("%w: sector %d", ErrChecksum, d.sector)
+	wrong, parity := make([]byte, Sector), make([]byte, Sector)
+	for _, b := range ways {
+		if bytes.Equal(b, sum) {
+			return b, nil // The tag alone is damaged.
 		}
-		offset := d.sector * Sector
-		patches[i] = Patch{Offset: offset, Data: d.data[:min(Sector, size-offset)]}
+		subtle.XORBytes(wrong, b, sum)
+		if apart(b, parity, wrong, func() bool { return tagOf(b) == s.tag(i) }) {
+			return b, nil
+		}
 	}
-	return patches, nil
+	return nil, nil
+}
+
+// apart corrects two sectors. One is wrong before the widest gap between bytes
+// that are wrong, and the other after it.
+func apart(first, second, wrong []byte, good func() bool) bool {
+	last, cut, widest := -1, 0, 0
+	for at, b := range wrong {
+		if b == 0 {
+			continue
+		}
+		if gap := at - last - 1; last >= 0 && gap > widest {
+			cut, widest = at, gap
+		}
+		last = at
+	}
+	if widest == 0 {
+		return false
+	}
+	change := func(low, high []byte) {
+		subtle.XORBytes(low[:cut], low[:cut], wrong[:cut])
+		subtle.XORBytes(high[cut:], high[cut:], wrong[cut:])
+	}
+	if change(first, second); good() {
+		return true
+	}
+	change(first, second)
+	change(second, first)
+	return good()
+}
+
+// trim sets the size by the end of the last sector, which zeros fill. If data
+// goes past the header of the record, bytes went missing before it.
+func (s *Sectors) trim(end int64) {
+	if s.open || end > s.Size {
+		s.Size, s.open = end, false
+	} else if end < s.Size {
+		s.Short = end
+	}
+}
+
+// sum adds each of some parity sectors to every sector that is there and has it.
+func (s *Sectors) sum(slots []int64) ([]byte, error) {
+	first, width := slots[0], slots[len(slots)-1]-slots[0]+1
+	data := make([]byte, len(slots)*Sector)
+	for n, slot := range slots {
+		if err := readAt(s.rec.Data.R, data[n*Sector:][:Sector], s.rec.Sectors*tagSize+slot*Sector); err != nil {
+			return nil, err
+		}
+	}
+	buf := make([]byte, 4*bufferSize)
+	for base := first; base < s.rec.Sectors; base += s.rec.Parity {
+		end := min(base+width, s.rec.Sectors)
+		n := 0
+		for i := base; i < end; {
+			// Read the sectors that are next to each other at once.
+			at, count := s.at[i], int64(1)
+			for i+count < end && count < int64(len(buf)/Sector) && at >= 0 && s.at[i+count] == at+count*Sector {
+				count++
+			}
+			if at >= 0 {
+				b := buf[:count*Sector]
+				have := min(int64(len(b)), s.Size-i*Sector)
+				clear(b[have:])
+				if err := readAt(s.archive, b[:have], at); err != nil {
+					return nil, err
+				}
+				for j := range count {
+					for n < len(slots) && slots[n]-first < i+j-base {
+						n++
+					}
+					if n < len(slots) && slots[n]-first == i+j-base {
+						subtle.XORBytes(data[n*Sector:][:Sector], data[n*Sector:][:Sector], b[j*Sector:][:Sector])
+					}
+				}
+			}
+			i += count
+		}
+	}
+	return data, nil
 }

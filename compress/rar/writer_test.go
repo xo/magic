@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -119,7 +120,7 @@ func (m *memory) bytes() [][]byte {
 // newMemoryWriter makes a Writer to memory, in volumes if the options say so.
 func newMemoryWriter(o *WriterOptions) (*Writer, *memory, error) {
 	m := &memory{}
-	if o != nil && o.VolumeSize != 0 {
+	if o != nil && (o.VolumeSize != 0 || len(o.VolumeSizes) != 0) {
 		w, err := NewVolumeWriter(m.create, o)
 		return w, m, err
 	}
@@ -174,6 +175,7 @@ func TestWriterBytes(t *testing.T) {
 	for _, test := range goldenArchives {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
+			sampled(t)
 			got := digest(goldenArchive(t, test.options, test.one))
 			if got != test.digest {
 				t.Errorf("expected %q, got: %q", test.digest, got)
@@ -264,6 +266,7 @@ func TestRoundTrip(t *testing.T) {
 			}
 			t.Run(formatName(format)+"/"+test.name, func(t *testing.T) {
 				t.Parallel()
+				sampled(t)
 				o := test.options
 				o.Format = format
 				checkArchive(t, archive(t, &o, sampleFiles()), &o, sampleFiles())
@@ -442,11 +445,10 @@ func TestWriterOptionErrors(t *testing.T) {
 		{Name: "a", VolumeSize: 9999},
 		{BLAKE2sp: true, Format: RAR29},
 		{QuickOpen: true, Format: RAR29},
-		{QuickOpen: true, VolumeSize: 9999},
 		{Dictionary: 1000},
 		{Dictionary: 1000, Format: RAR29},
 		{Dictionary: 8 << 20, Format: RAR29},
-		{Comment: "a", VolumeSize: 9999},
+		{Comment: "a", Format: RAR20, VolumeSize: 9999},
 		{Comment: strings.Repeat("a", 1<<16), Format: RAR29},
 		{Password: "p", Format: RAR13, VolumeSize: 9999},
 		{VolumeSize: -1},
@@ -477,7 +479,7 @@ func TestHeaderErrors(t *testing.T) {
 		{WriterOptions{VolumeSize: 9999}, FileHeader{Name: "a", Comment: "c"}},
 		{WriterOptions{Format: RAR29}, FileHeader{Name: `\a`}},
 		{WriterOptions{Format: RAR29}, FileHeader{Name: "c:a"}},
-		{WriterOptions{Format: RAR29}, FileHeader{Name: "a", Created: sampleTime}},
+		{WriterOptions{Format: RAR20}, FileHeader{Name: "a", Created: sampleTime}},
 		{WriterOptions{Format: RAR29}, FileHeader{Name: "a", Modified: time.Date(1979, 1, 1, 0, 0, 0, 0, time.UTC)}},
 		{WriterOptions{Format: RAR29}, FileHeader{Name: "a", Link: LinkHard, Linkname: "b"}},
 		{WriterOptions{Format: RAR29, Password: "p", EncryptHeaders: true}, FileHeader{Name: "a", Comment: "c"}},
@@ -706,9 +708,7 @@ func TestFileInfoHeader(t *testing.T) {
 // without rar.
 func TestRARLAB(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("rar"); err != nil {
-		t.Skip("rar is not installed")
-	}
+	needRAR(t)
 	data := noise(100000)
 	files := []sample{{name: "noise", data: data}}
 	for _, percent := range []int{1, 10, 100, 101, 250, 1000} {
@@ -773,6 +773,15 @@ func recordSize(t *testing.T, b []byte) int64 {
 		t.Fatal("expected a recovery record, got: none")
 	}
 	return int64(len(b)) - r.RecoveryOffset
+}
+
+// needRAR skips a test that runs rar, if it is not installed. TinyGo cannot
+// start a program in another folder.
+func needRAR(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("rar"); err != nil || runtime.Compiler == "tinygo" {
+		t.Skip("rar is not installed, or the test cannot run it")
+	}
 }
 
 func runRAR(t *testing.T, dir string, args ...string) string {

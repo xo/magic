@@ -60,6 +60,7 @@ func (o *WriterOptions) packOptions(volumes bool) pack.Options {
 	case o.Level == 0:
 		p.Level = pack.DefaultLevel
 	}
+	o.filter15(&p)
 	return p
 }
 
@@ -74,10 +75,10 @@ func (w *Writer) prepare15(e *entry) error {
 		most = math.MaxUint8
 	}
 	switch {
-	case len(e.Name) > most:
+	case len(e.name) > most:
 		return fault(ErrOption, "the name of a file is too long")
-	case !e.Created.IsZero() || !e.Accessed.IsZero():
-		return fault(ErrOption, "the format has only the time of the last change")
+	case (w.opts.Format < RAR29 || e.Comment != "") && (!e.Created.IsZero() || !e.Accessed.IsZero()):
+		return fault(ErrOption, "the format, or a file with a comment in it, has only the time of the last change")
 	case len(e.Comment) > maxComment15:
 		return fault(ErrOption, "the comment of a file is too long")
 	case e.Comment != "" && w.opts.EncryptHeaders:
@@ -88,8 +89,17 @@ func (w *Writer) prepare15(e *entry) error {
 		return fault(ErrOption, "volumes of this format hold one file")
 	}
 	var ok bool
-	if e.mtime, ok = dosTimeOf(e.Modified); !ok {
+	if e.mtime, e.ext, ok = extTimes15(e.Modified, e.Created, e.Accessed); !ok {
 		return fault(ErrOption, "a time of a file is not from 1980 to 2107")
+	}
+	if w.opts.Format < RAR29 || e.Comment != "" {
+		// rar reads no times next to a comment.
+		e.ext = nil
+	}
+	if w.opts.Format > RAR13 {
+		if e.name, e.unicode = encodeName15(e.name); len(e.name) > most {
+			return fault(ErrOption, "the name of a file is too long")
+		}
 	}
 	if e.Link == LinkNone {
 		return nil
@@ -167,12 +177,17 @@ type record15 struct {
 	salt             *[8]byte
 	extra            []byte // The comment, or the fields of a service.
 	large            bool   // The sizes take 64 bits even if they fit in 32.
+	kept             bool   // The header is that of a copy, with its version.
+	version          byte
 }
 
 var errLarge15 = fault(ErrOption, "a file is too large for the format")
 
 // image gives the header.
 func (r *record15) image() ([]byte, error) {
+	if r.kind == head15Sub {
+		return r.extra, nil
+	}
 	// A header that goes out before its data must keep its size, so rars looks
 	// at the unpacked size as well.
 	large := r.large || r.packed > math.MaxUint32 || r.unpacked > math.MaxUint32
@@ -193,6 +208,10 @@ func (r *record15) image() ([]byte, error) {
 		version = 26
 	case r.format == RAR20:
 		version = 20
+	}
+	if r.kept {
+		version = r.version
+		large = r.large || r.packed > math.MaxUint32 || r.unpacked > math.MaxUint32
 	}
 	flags := r.flags | long15
 	size := file15Size + len(r.name) + len(r.extra)
@@ -221,11 +240,17 @@ func (r *record15) image() ([]byte, error) {
 		b = binary.LittleEndian.AppendUint32(b, uint32(r.unpacked>>32))
 	}
 	b = append(b, r.name...)
+	if r.kind == head15NewSub && r.salt != nil {
+		// In a service, the salt comes last.
+		b = append(append(b, r.extra...), r.salt[:]...)
+		sum15(b, len(b))
+		return b, nil
+	}
 	if r.salt != nil {
 		b = append(b, r.salt[:]...)
 	}
 	end := len(b) + len(r.extra)
-	if flags&file15Comment != 0 {
+	if r.kind == head15File && flags&file15Comment != 0 {
 		end = len(b) // The checksum does not cover the comment.
 	}
 	b = append(b, r.extra...)
@@ -358,8 +383,13 @@ func (c *crypter15) sealRecord(r *record15) ([]byte, error) {
 type archive15 struct {
 	*Writer
 	crypt  *crypter15
-	packer *pack.Packer
-	emit   func(i int, m *record15, data io.ReaderAt) error
+	packer *packer15
+	// emit takes a member. The number is -1 for a block of another archive that
+	// belongs to the member before it.
+	emit func(i int, m *record15, data io.ReaderAt) error
+	// block takes a block of RAR 2.x that belongs to the member before it.
+	block  func(head []byte, data io.ReaderAt, size int64) error
+	volume func() (now, began int) // As in grouper.
 
 	packed *spool // What the current member packed to, encrypted.
 	open   bool   // The current member has data in packed.
@@ -387,33 +417,49 @@ func (w *Writer) write15() (err error) {
 	return a.writeOne()
 }
 
+// packer15 packs the entries of RAR 1.3 to 4.x. Every solid group has the same
+// options.
+type packer15 struct {
+	*Writer
+	plan      pack.Options
+	dictFlags uint16
+}
+
 // newPacker makes the packer of RAR 1.3 to 4.x.
-func (w *Writer) newPacker() (*pack.Packer, error) {
-	members := make([]pack.Member, len(w.entries))
-	for i, e := range w.entries {
+func (w *Writer) newPacker() (*packer15, error) {
+	for _, e := range w.entries {
 		if e.size > math.MaxUint32 && w.opts.Format <= RAR15 {
 			return nil, errLarge15
 		}
-		members[i] = pack.Member{Size: e.size, Directory: e.Dir, Symlink: e.Link == LinkSymlink}
 	}
-	p, err := pack.New(w.opts.packOptions(w.volumes != nil), members)
+	// Every group has the dictionary that fits the largest one.
+	o := w.opts.packOptions(w.volumes != nil)
+	p, err := pack.New(o, []pack.Member{{Size: w.content()}})
 	if err != nil {
 		return nil, &faultError{kind: ErrOption, err: err}
 	}
-	return p, nil
+	o.Dict = p.Dict()
+	return &packer15{Writer: w, plan: o, dictFlags: p.DictFlags()}, nil
 }
 
-// source gives the data of an entry to the packer.
-func (w *Writer) source(i int) (io.ReaderAt, error) {
-	return io.NewSectionReader(w.input, w.entries[i].off, w.entries[i].size), nil
+// pack packs every entry into out. keep writes a copy between two solid groups.
+func (p *packer15) pack(out pack.Output, volume func() (now, began int), keep func(i int) error) error {
+	g := &grouper{Writer: p.Writer, volume: volume, keep: keep}
+	g.pack = func(members []int, _ *File, next func(i int) error) error {
+		return p.packGroup15(p.plan, members, out, next)
+	}
+	return g.run()
 }
 
 // record gives the header of a member. The caller sets the packed size.
 func (a *archive15) record(i int, r pack.Result) *record15 {
 	e := a.entries[i]
+	if e.copied != nil {
+		return a.repacked(e, r)
+	}
 	m := &record15{
 		kind: head15File, format: a.opts.Format, name: e.name, unpacked: e.size, crc: e.crc32,
-		mtime: e.mtime, method: r.Method, flags: a.packer.DictFlags(),
+		mtime: e.mtime, method: r.Method, flags: a.packer.dictFlags,
 	}
 	m.host, m.attr = e.attributes15(a.opts.Format)
 	if e.Dir && a.opts.Format != RAR15 {
@@ -430,6 +476,7 @@ func (a *archive15) record(i int, r pack.Result) *record15 {
 		m.flags |= file15Comment
 		m.extra = commentBlock15(e.Comment)
 	}
+	a.recordMeta(e, m)
 	return m
 }
 
@@ -437,17 +484,18 @@ func (a *archive15) record(i int, r pack.Result) *record15 {
 type packed15 archive15
 
 // begin starts the data of a member.
-func (a *packed15) begin() error {
+func (a *packed15) begin(e *entry) error {
 	a.packed.truncate(0)
 	a.open = true
+	a.cipher = nil
+	if !a.sealed(e) {
+		return nil
+	}
 	c, err := a.crypt.file(a.crypt.salt)
 	if err != nil {
 		return cryptError(err)
 	}
-	a.cipher = nil
-	if c != nil {
-		a.cipher = crypto.NewWriter(a.packed, c)
-	}
+	a.cipher = crypto.NewWriter(a.packed, c)
 	return nil
 }
 
@@ -459,9 +507,9 @@ func (a *packed15) GoesOn(i int, packed, block, coded int64) bool {
 	return packed+block < a.entries[i].size
 }
 
-func (a *packed15) Write(_ int, b []byte) error {
+func (a *packed15) Write(i int, b []byte) error {
 	if !a.open {
-		if err := a.begin(); err != nil {
+		if err := a.begin(a.entries[i]); err != nil {
 			return err
 		}
 	}
@@ -476,14 +524,17 @@ func (a *packed15) Write(_ int, b []byte) error {
 
 func (a *packed15) Close(i int, r pack.Result) error {
 	e := a.entries[i]
+	if e.raw() {
+		return (*archive15)(a).emitCopy(i)
+	}
 	m := (*archive15)(a).record(i, r)
-	if r.Store && a.opts.Password == "" {
+	if r.Store && !a.sealed(e) {
 		a.open = false
 		m.packed = e.size
-		return a.emit(i, m, io.NewSectionReader(a.input, e.off, e.size))
+		return (*archive15)(a).send(i, m, io.NewSectionReader(a.input, e.off, e.size))
 	}
 	if r.Store || !a.open {
-		if err := a.begin(); err != nil {
+		if err := a.begin(e); err != nil {
 			return err
 		}
 	}
@@ -500,18 +551,18 @@ func (a *packed15) Close(i int, r pack.Result) error {
 		}
 	}
 	m.packed = a.packed.size
-	return a.emit(i, m, a.packed)
+	return (*archive15)(a).send(i, m, a.packed)
 }
 
-// pack packs every member, and hands each one to a.emit.
+// pack packs every member, and hands each one to a.send.
 func (a *archive15) pack() error {
-	return a.packer.Pack(a.source, (*packed15)(a))
+	return a.packer.pack((*packed15)(a), a.volume, a.emitCopy)
 }
 
 // mainFlags gives the flags of the main header that volumes have too.
 func (a *archive15) mainFlags() uint16 {
 	flags := uint16(0)
-	if a.opts.Solid {
+	if a.solid {
 		flags |= main15Solid
 	}
 	if a.opts.EncryptHeaders {
@@ -620,6 +671,13 @@ func (a *archive15) writeOne() (err error) {
 		_, err = io.Copy(out, io.NewSectionReader(data, 0, m.packed))
 		return err //nolint:wrapcheck // the error of the reader, as it is
 	}
+	a.block = func(head []byte, data io.ReaderAt, size int64) error {
+		if _, err := out.Write(head); err != nil {
+			return err
+		}
+		_, err := io.Copy(out, io.NewSectionReader(data, 0, size))
+		return err //nolint:wrapcheck // the error of the reader, as it is
+	}
 	if err := a.pack(); err != nil {
 		return err
 	}
@@ -643,9 +701,10 @@ func (a *archive15) writeOne() (err error) {
 }
 
 // writeRecovery adds the recovery record. It protects everything before
-// itself.
+// itself, and so the program before the archive too, as rar 7.30 reads it.
 func (a *archive15) writeRecovery(out *body50) error {
-	size := out.size
+	at := out.size
+	size := at + int64(len(a.opts.SFX))
 	parity := recovery.ParitySectors(size, a.opts.Recovery)
 	data := recovery.RecordSize3(size, parity)
 	header := func(sum uint32) ([]byte, error) {
@@ -670,12 +729,12 @@ func (a *archive15) writeRecovery(out *body50) error {
 	if _, err := out.Write(b); err != nil {
 		return err
 	}
-	written, err := recovery.EncodeRecord3(out, out.spool, size, parity, recovery.EncodeOptions{Memory: max(a.store.free, spoolChunk)})
+	written, err := recovery.EncodeRecord3(out, &archiveBytes{a.opts.SFX, out.spool}, size, parity, recovery.EncodeOptions{Memory: max(a.store.free, spoolChunk)})
 	if err != nil {
 		return err
 	}
 	if b, err = header(written.ServiceCRC32); err != nil {
 		return err
 	}
-	return out.spool.patch(b, size)
+	return out.spool.patch(b, at)
 }

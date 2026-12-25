@@ -20,7 +20,8 @@ var errBoundary15 = fault(ErrOption, "the volumes are too small for the end of o
 // volumes15 cuts the members into volumes.
 type volumes15 struct {
 	*archive15
-	max int64 // The most bytes in a volume.
+	max  int64 // The most bytes in the volume.
+	most int64 // The most bytes in the largest volume.
 	// reserves is the room to leave after the last byte of each member. RAR 1.5
 	// and 2.0 have no end header, so a reader goes to the next volume only if
 	// the last member goes on there. The member after it, if it has data, must
@@ -28,6 +29,7 @@ type volumes15 struct {
 	reserves []int64
 
 	number int
+	began  int            // The volume that the last member started in.
 	out    io.WriteCloser // nil between two volumes.
 	used   int64
 	tail   int64  // The size of what comes after the files.
@@ -56,7 +58,8 @@ func (a *archive15) writeVolumes() (err error) {
 	if len(a.entries) == 0 {
 		return fault(ErrOption, "an archive in volumes needs a file")
 	}
-	v := &volumes15{archive15: a, max: a.opts.VolumeSize, trial: trial15{member: -1}}
+	v := &volumes15{archive15: a, most: a.largestVolume(), trial: trial15{member: -1}}
+	a.volume = func() (now, began int) { return v.number, v.began }
 	if err := v.reserve(); err != nil {
 		return err
 	}
@@ -81,8 +84,13 @@ func (a *archive15) writeVolumes() (err error) {
 		if failed != nil {
 			return failed
 		}
-		return v.write(m, data, v.reserves[i])
+		reserve := int64(0)
+		if i >= 0 {
+			reserve = v.reserves[i]
+		}
+		return v.write(m, data, reserve)
 	}
+	a.block = v.writeBlock
 	if err := a.pack(); err != nil {
 		return err
 	}
@@ -98,14 +106,18 @@ func (v *volumes15) reserve() error {
 	}
 	for i := len(v.entries) - 2; i >= 0; i-- {
 		next := v.entries[i+1]
-		b, err := (&record15{
+		h, size := &record15{
 			name: next.name, format: v.opts.Format, unpacked: next.size, packed: next.size + 64,
-		}).image()
+		}, next.size
+		if next.raw() {
+			h, size = next.copied.k15, next.copied.size
+		}
+		b, err := h.image()
 		if err != nil {
 			return err
 		}
 		v.reserves[i] = int64(len(b)) + 1
-		if next.size == 0 {
+		if size == 0 {
 			v.reserves[i] = int64(len(b)) + v.reserves[i+1]
 		}
 	}
@@ -116,12 +128,12 @@ func (v *volumes15) reserve() error {
 // it so.
 func (v *volumes15) headerSize(m *record15, packed int64) (int64, error) {
 	h := *m
-	h.packed = min(packed, v.max)
+	h.packed = min(packed, v.most)
 	b, err := v.crypt.sealRecord(&h)
 	if err != nil {
 		return 0, err
 	}
-	m.large = h.packed > 1<<32-1
+	m.large = m.large || h.packed > 1<<32-1
 	return int64(len(b)), nil
 }
 
@@ -139,7 +151,7 @@ func (v *volumes15) goesOn(i int, packed, block, coded int64) (bool, error) {
 		}
 		*t = trial15{member: i, room: v.max - v.used - v.tail - header}
 	}
-	t.take(v.opts.Password != "")
+	t.take(v.sealed(v.entries[i]))
 	t.block = block
 	switch {
 	case t.committed:
@@ -218,6 +230,8 @@ func (v *volumes15) write(m *record15, data io.ReaderAt, reserve int64) error {
 		// A part can be empty, but then it is the first one.
 		if at > 0 || flags&file15SplitBefore != 0 {
 			m.flags |= file15SplitBefore
+		} else {
+			v.began = v.number
 		}
 		part := io.NewSectionReader(data, at, n)
 		sum := crc32.NewIEEE()
@@ -293,6 +307,9 @@ func (v *volumes15) trailer(more bool) ([]byte, error) {
 // start opens the next volume.
 func (v *volumes15) start() error {
 	flags := v.mainFlags() | main15Volume
+	if v.opts.PartNames {
+		flags |= main15NewNames
+	}
 	if v.number == 0 {
 		flags |= main15FirstVolume
 	}
@@ -305,11 +322,15 @@ func (v *volumes15) start() error {
 		head = append(head, lead...)
 	}
 	v.used, v.sum, v.parts, v.ends = 0, 0, 0, false
+	if v.number == 0 {
+		v.sum = crc32.ChecksumIEEE(v.opts.SFX) // The program before the archive counts.
+	}
 	tail, err := v.trailer(false)
 	if err != nil {
 		return err
 	}
 	v.tail = int64(len(tail))
+	v.max = v.volumeSize(v.number)
 	if v.out, err = v.volumes(v.number); err != nil {
 		return err
 	}

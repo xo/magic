@@ -94,5 +94,6 @@ D32 set the project up as a port of libmagic.
 | D71 | [A Result keeps the forms that libmagic finds, and WithLimit takes 0](D071-a-result-keeps-the-forms-that-libmagic-finds-and-withlimit-takes-0.md) | Decided. Amends D69. Amended by D72 |
 | D72 | [A DetectError names the forms that failed](D072-a-detecterror-names-the-forms-that-failed.md) | Decided. Amends D71 |
 | D73 | [The port may add one page more than the cgo package](D073-the-port-may-add-one-page-more-than-the-cgo-package.md) | Decided. Amends D38 |
-| D74 | [compress/rar ports rars to read and write RAR](D074-compress-rar-ports-rars-to-read-and-write-rar.md) | Decided. Amended by D75 |
-| D75 | [compress/rar follows RARLAB where rars refuses](D075-compress-rar-follows-rarlab-where-rars-refuses.md) | Decided. Amends D74 |
+| D74 | [compress/rar ports rars to read and write RAR](D074-compress-rar-ports-rars-to-read-and-write-rar.md) | Decided. Amended by D75. Amended by D76 |
+| D75 | [compress/rar follows RARLAB where rars refuses](D075-compress-rar-follows-rarlab-where-rars-refuses.md) | Decided. Amends D74. Amended by D76 |
+| D76 | [compress/rar has the capabilities of rar](D076-compress-rar-has-the-capabilities-of-rar.md) | Decided. Amends D74. Amends D75 |

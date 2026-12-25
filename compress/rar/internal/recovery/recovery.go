@@ -25,9 +25,6 @@ import (
 )
 
 var (
-	// ErrChunk reports a RAR 5 recovery record without a good chunk, or with
-	// chunks that do not agree.
-	ErrChunk = errors.New("RAR 5 recovery chunk is invalid")
 	// ErrPlan reports a recovery record that the fields of the format cannot
 	// describe.
 	ErrPlan = errors.New("RAR 5 recovery plan overflows")

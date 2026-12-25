@@ -1,6 +1,6 @@
 # D74. compress/rar ports rars to read and write RAR
 
-Status: Decided. Amended by D75.
+Status: Decided. Amended by D75. Amended by D76.
 
 In December 2026, a program of the maintainers needed to read and write RAR
 archives in pure Go. The Go standard library has no package for RAR. The

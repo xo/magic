@@ -15,6 +15,7 @@ import (
 	"hash/crc32"
 	"io"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -40,6 +41,9 @@ type Rev3 struct {
 	Index, Count int
 	// Data is the number of volumes in the set.
 	Data int
+	// Trailer tells that the volume has a trailer. The parity of the end of the
+	// volumes is then lost, which is only good if they end in zeros.
+	Trailer bool
 	// Parity is the row of parity, with zeros in place of a trailer. It is as
 	// long as the longest volume.
 	Parity Volume
@@ -62,7 +66,7 @@ func ParseRev3(name string, r io.ReaderAt, size int64) (*Rev3, error) {
 		if sum == binary.LittleEndian.Uint32(trailer[3:]) {
 			zeros := []Patch{{Offset: size - rev3Trailer, Data: make([]byte, rev3Trailer)}}
 			return &Rev3{
-				Index: int(trailer[2]), Count: int(trailer[1]) + 1, Data: int(trailer[0]) + 1,
+				Index: int(trailer[2]), Count: int(trailer[1]) + 1, Data: int(trailer[0]) + 1, Trailer: true,
 				Parity: Volume{R: Patched(r, zeros), Size: size},
 			}, nil
 		}
@@ -123,16 +127,21 @@ type Repaired3 struct {
 // A recovery volume that no missing volume needs checks the rest. One alone
 // shows that something is wrong, and two also find the damaged volume. If it is
 // not clear which volume is wrong, the repair fails with ErrDisagree.
-func RepairRev3(volumes []Volume, count int, revs []*Rev3, check CheckVolume, create Create) ([]Repaired3, error) {
+//
+// The result verified tells whether checksums or a recovery volume that was not
+// needed confirm all volumes.
+func RepairRev3(
+	volumes []Volume, count int, revs []*Rev3, check CheckVolume, create Create,
+) (out []Repaired3, verified bool, err error) {
 	volumes = append([]Volume(nil), volumes...)
 	revs = append([]*Rev3(nil), revs...)
-	out := make([]Repaired3, len(volumes))
-	allIntact := true
+	out = make([]Repaired3, len(volumes))
+	allIntact, sound := true, true
 	for i, v := range volumes {
 		if v.R != nil {
 			state, damaged, _, err := check(v)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if damaged {
 				volumes[i] = Volume{}
@@ -141,11 +150,12 @@ func RepairRev3(volumes []Volume, count int, revs []*Rev3, check CheckVolume, cr
 			}
 		}
 		allIntact = allIntact && out[i].State == Intact
+		sound = sound && (volumes[i].R == nil || out[i].State == Intact)
 	}
 
 	result, position, err := checkSpares(volumes, count, revs)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	switch {
 	case result == noSpare || result == agrees:
@@ -163,7 +173,7 @@ func RepairRev3(volumes []Volume, count int, revs []*Rev3, check CheckVolume, cr
 		volumes[position] = Volume{}
 		out[position] = Repaired3{}
 	default:
-		return nil, ErrDisagree
+		return nil, false, ErrDisagree
 	}
 	if result != noSpare {
 		for i := range out {
@@ -175,22 +185,34 @@ func RepairRev3(volumes []Volume, count int, revs []*Rev3, check CheckVolume, cr
 
 	rebuilt, err := rebuildRev3(volumes, count, revs, create)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	if rebuilt != nil && slices.ContainsFunc(revs, func(rev *Rev3) bool { return rev.Trailer }) {
+		// rar writes such files for volumes with encrypted headers.
+		room, err := roomRev3(volumes, revs[0].Parity.Size)
+		if err != nil {
+			return nil, false, err
+		}
+		if !room {
+			return nil, false, fmt.Errorf("%w: it has no parity of the end of the volumes", ErrVolume)
+		}
+	}
+	summed := !slices.ContainsFunc(revs, func(rev *Rev3) bool { return !rev.Trailer })
 	for i, storage := range rebuilt {
 		if storage == nil {
 			continue
 		}
-		_, damaged, end, err := check(Volume{R: storage, Size: revs[0].Parity.Size})
+		state, damaged, end, err := check(Volume{R: storage, Size: revs[0].Parity.Size})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if damaged {
-			return nil, ErrDisagree
+			return nil, false, ErrDisagree
 		}
 		out[i].Size = end
+		sound = sound && (summed || state == Intact)
 	}
-	return out, nil
+	return out, sound || result != noSpare, nil
 }
 
 // arrange puts the recovery volumes in their places after the volumes, and
@@ -430,10 +452,44 @@ func sumRows(m *reedsolomon.Matrix8, volumes []Volume, size int64, visit func(in
 	return nil
 }
 
-// EncodeRev3 writes a recovery volume to each of out for a set of RAR 3.x or 4.x
-// volumes, with a trailer as RAR 3.0 and later write it. The files are as long
-// as the longest volume.
-func EncodeRev3(volumes []Volume, out []io.WriterAt) error {
+// RoomRev3 tells whether the longest volumes of a set end in zeros, so that a
+// recovery volume can have a trailer in place of the parity of these.
+func RoomRev3(volumes []Volume) (bool, error) {
+	size := int64(0)
+	for _, v := range volumes {
+		size = max(size, v.Size)
+	}
+	if size < rev3Trailer {
+		return false, nil
+	}
+	return roomRev3(volumes, size)
+}
+
+func roomRev3(volumes []Volume, size int64) (bool, error) {
+	body := max(size-rev3Trailer, 0)
+	end := make([]byte, rev3Trailer)
+	for _, v := range volumes {
+		if v.R == nil || v.Size <= body {
+			continue
+		}
+		b := end[:v.Size-body]
+		if err := readAt(v.R, b, body); err != nil {
+			return false, err
+		}
+		for _, c := range b {
+			if c != 0 {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
+
+// EncodeRev3 writes a recovery volume to each of out for a set of RAR 1.5 to 4.x
+// volumes. The files are as long as the longest volume. If trailer is true, they
+// end in the trailer of RAR 3.0 and later, and RoomRev3 must allow it. If not,
+// only the name of such a file tells its place, as ParseRev3 reads it.
+func EncodeRev3(volumes []Volume, out []io.WriterAt, trailer bool) error {
 	data, count := len(volumes), len(out)
 	if data == 0 || count == 0 || data+count > reedsolomon.Order8 {
 		return ErrShards
@@ -442,7 +498,7 @@ func EncodeRev3(volumes []Volume, out []io.WriterAt) error {
 	for _, v := range volumes {
 		size = max(size, v.Size)
 	}
-	if size < rev3Trailer {
+	if size == 0 || trailer && size < rev3Trailer {
 		return ErrShardSize
 	}
 	coder, err := reedsolomon.NewCoder8(count)
@@ -454,7 +510,10 @@ func EncodeRev3(volumes []Volume, out []io.WriterAt) error {
 		return fromCode(err)
 	}
 	sums := make([]uint32, count)
-	body := size - rev3Trailer
+	body := size
+	if trailer {
+		body -= rev3Trailer
+	}
 	err = sumRows(matrix, volumes, body, func(column int64, rows [][]byte) error {
 		for i, row := range rows {
 			sums[i] = crc32.Update(sums[i], crc32.IEEETable, row)
@@ -464,7 +523,7 @@ func EncodeRev3(volumes []Volume, out []io.WriterAt) error {
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil || !trailer {
 		return err
 	}
 	for i, w := range out {

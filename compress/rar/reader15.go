@@ -37,7 +37,14 @@ func (r *Reader) addVolume15(set *volumeSet, i int, vol Volume, off int64) error
 		r.Volume = v.flags&main15Volume != 0
 		r.Encrypted = p.encrypted
 		r.RecoveryOffset = v.recovery
+		switch {
+		case v.numbered:
+			r.VolumeNumber = int(v.number)
+		case r.Volume && v.flags&main15FirstVolume == 0:
+			r.VolumeNumber = -1
+		}
 		r.Format = v.format()
+		r.setOrigin15(v)
 		switch {
 		case v.comment != nil:
 			r.comment = v.comment.read
@@ -54,6 +61,8 @@ func (r *Reader) addVolume15(set *volumeSet, i int, vol Volume, off int64) error
 	set.numbered, set.number = v.numbered, uint64(v.number)
 	r.Truncated = r.Truncated || v.cut
 	r.More = v.flags&main15Volume != 0 && v.nextVolume
+	done := r.addServices15(set, vol.R, v, 0, 0)
+	r.trail15(set, vol.R, v, 0)
 	for j, h := range v.files {
 		f := r.file15(vol.R, h)
 		bad := splitFault(j, len(v.files), h.splitBefore(), h.splitAfter(), h.dir())
@@ -68,6 +77,8 @@ func (r *Reader) addVolume15(set *volumeSet, i int, vol Volume, off int64) error
 			}
 			return c.join(first, h)
 		})
+		done = r.addServices15(set, vol.R, v, done, j+1)
+		r.trail15(set, vol.R, v, j+1)
 	}
 	return nil
 }
@@ -134,6 +145,7 @@ func (r *Reader) file15(src io.ReaderAt, h *file15) *File {
 	}
 	if h.method > 0x30 {
 		f.Method = Method(h.method - 0x30)
+		f.Dictionary = h.dictionary()
 	}
 	times := h.times15()
 	f.Modified, f.Created, f.Accessed = times[0], times[1], times[2]

@@ -49,14 +49,6 @@ func record5(t testing.TB, data []byte, percent int, o EncodeOptions) []byte {
 	return b.Bytes()
 }
 
-func patchAll(b []byte, patches []Patch) []byte {
-	out := make([]byte, len(b))
-	if err := readAt(Patched(bytes.NewReader(b), patches), out, 0); err != nil {
-		panic(err)
-	}
-	return out
-}
-
 func TestEncodeRecordMatchesRars(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -142,7 +134,39 @@ type errorAt struct{ err error }
 
 func (e errorAt) ReadAt([]byte, int64) (int, error) { return 0, e.err }
 
-func TestRepairArchive5(t *testing.T) {
+// repair5 repairs the protected bytes with the first record that is there, and
+// writes the record again.
+func repair5(b []byte, base int64) (*Record, *Shards, []byte, error) {
+	r := bytes.NewReader(b)
+	size := int64(len(b))
+	records, err := FindRecords(r, 0, size)
+	if err != nil || len(records) == 0 {
+		return nil, nil, nil, err
+	}
+	rec := records[0]
+	s, err := rec.Locate(r, size, base)
+	if err != nil {
+		return rec, nil, nil, err
+	}
+	if err := s.Solve(inMemory); err != nil {
+		return rec, s, nil, err
+	}
+	out := make([]byte, s.Size) //nolint:prealloc // the size of the record comes later
+	if err := readAt(s, out, 0); err != nil && s.Size > 0 {
+		return rec, s, nil, err
+	}
+	var record bytes.Buffer
+	if rec.CanRewrite(size) {
+		if err := rec.Rewrite(&record, bytes.NewReader(append(out[:s.Size:s.Size], 'g')), EncodeOptions{Memory: 1 << 30}); err != nil {
+			return rec, s, nil, err
+		}
+	}
+	return rec, s, append(out, record.Bytes()...), nil
+}
+
+func inMemory(int64) (Storage, error) { return new(Memory), nil }
+
+func TestRepairShards(t *testing.T) {
 	t.Parallel()
 	// Above 100 percent, rars has no record to compare with, so the repair of
 	// everything stands for it.
@@ -166,71 +190,115 @@ func TestRepairArchive5(t *testing.T) {
 			if p.RecoveryShards > lost {
 				damaged[int64(size)+3+0x50] ^= 1
 			}
-			var out bytes.Buffer
-			report, err := RepairArchive5(&out, bytes.NewReader(damaged), int64(len(damaged)), RepairOptions{})
+			rec, s, got, err := repair5(damaged, 0)
 			if err != nil {
 				t.Fatalf("%d at %d%%: expected no error, got: %v", size, percent, err)
 			}
-			if !bytes.Equal(out.Bytes(), whole) {
+			if !bytes.Equal(got, append(bytes.Clone(data), record...)) {
 				t.Errorf("%d at %d%%: expected the archive before the damage", size, percent)
 			}
-			if !report.Changed || !report.DataRepaired || report.RecordRebuilt != (p.RecoveryShards > lost) {
-				t.Errorf("%d at %d%%: expected a repair, got: %+v", size, percent, report)
+			if s.Solved != lost || s.Missing() != 0 || rec.InPlace(int64(len(whole))) != (p.RecoveryShards == lost) {
+				t.Errorf("%d at %d%%: expected %d shards that were solved, got: %+v", size, percent, lost, s.Pieces)
 			}
 		}
 	}
 }
 
-func TestRepairArchive5TooMuchDamage(t *testing.T) {
+func TestMovedShards(t *testing.T) {
+	t.Parallel()
+	data := sample(50001, 9)
+	whole := bytes.Join([][]byte{data, []byte("gap"), record5(t, data, 10, EncodeOptions{})}, nil)
+	for _, test := range []struct {
+		name          string
+		at, out, in   int
+		missing, want int64
+	}{
+		{"bytes went missing", 7000, 1000, 0, 0, 1},
+		{"one byte went missing", 0, 1, 0, 0, 1},
+		{"bytes came in", 30000, 0, 77, 0, 1},
+		{"bytes came first", 0, 0, 70000, 0, 0},
+		{"too many went missing", 7000, 9000, 0, 9, 0},
+	} {
+		b := bytes.Join([][]byte{whole[:test.at], make([]byte, test.in), whole[test.at+test.out:]}, nil)
+		_, s, got, err := repair5(b, 0)
+		if test.missing > 0 {
+			if !errors.Is(err, ErrDamage) || s.Missing() < test.missing {
+				t.Errorf("%s: expected %v and %d missing shards, got: %v and %d", test.name, ErrDamage, test.missing, err, s.Missing())
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: expected no error, got: %v", test.name, err)
+			continue
+		}
+		if !bytes.HasPrefix(got, data) || s.Solved > 2 || s.Solved < test.want {
+			t.Errorf("%s: expected the data before the damage, got: %+v", test.name, s.Pieces)
+		}
+	}
+}
+
+// TestOddRecord holds that the last shard can take in the byte after the
+// protected ones. The rar of RARLAB makes such records for a tiny archive.
+func TestOddRecord(t *testing.T) {
+	t.Parallel()
+	data := []byte("an odd number of bytes!g")
+	p, err := PlanRecord(int64(len(data)-1), 200)
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	var record bytes.Buffer
+	mark := uint64(0x0123456789abcdef) // Any value, as in the archives of rar.
+	if _, err := encodeRecord(&record, bytes.NewReader(data), int64(len(data)-1), int64(len(data)), p, &mark, EncodeOptions{}); err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	b := append(bytes.Clone(data), record.Bytes()...)
+	b[3] ^= 1
+	b[len(b)-1] ^= 1 // The last of two chunks, so that it is made again.
+	_, s, got, err := repair5(b, 0)
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	if want := append(bytes.Clone(data[:len(data)-1]), record.Bytes()...); !bytes.Equal(got, want) || s.Solved != 1 {
+		t.Errorf("expected the archive before the damage, got: %+v", s.Pieces)
+	}
+}
+
+func TestTooMuchDamage(t *testing.T) {
 	t.Parallel()
 	data := sample(5000, 3)
 	b := append(bytes.Clone(data), record5(t, data, 20, EncodeOptions{})...)
 	b[0]++
 	b[2000]++
-	var out bytes.Buffer
-	_, err := RepairArchive5(&out, bytes.NewReader(b), int64(len(b)), RepairOptions{})
-	if !errors.Is(err, ErrDamage) {
-		t.Errorf("expected %v, got: %v", ErrDamage, err)
+	if _, s, _, err := repair5(b, 0); !errors.Is(err, ErrDamage) || s.Missing() != 2 {
+		t.Errorf("expected %v and 2 missing shards, got: %v", ErrDamage, err)
 	}
-	if out.Len() != 0 {
-		t.Errorf("expected no output, got: %d bytes", out.Len())
-	}
-	if _, err := FindRecord(bytes.NewReader(data), 0, int64(len(data))); !errors.Is(err, ErrChunk) {
-		t.Errorf("expected %v, got: %v", ErrChunk, err)
+	if records, err := FindRecords(bytes.NewReader(data), 0, int64(len(data))); err != nil || len(records) != 0 {
+		t.Errorf("expected no record and no error, got: %d and %v", len(records), err)
 	}
 }
 
-func TestRepairOfAnArchiveOfRars(t *testing.T) {
+func TestRecordOfRars(t *testing.T) {
 	t.Parallel()
 	whole := testFile(t, "rar50.rar")
-	r := bytes.NewReader(whole)
-	rec, err := FindRecord(r, 0, int64(len(whole)))
-	if err != nil {
-		t.Fatalf("expected no error, got: %v", err)
+	records, err := FindRecords(bytes.NewReader(whole), 0, int64(len(whole)))
+	if err != nil || len(records) != 1 {
+		t.Fatalf("expected one record, got: %d and %v", len(records), err)
 	}
+	rec := records[0]
 	if got := record5(t, whole[:rec.Protected], 50, EncodeOptions{}); !bytes.Equal(got, whole[rec.Start:rec.End]) {
 		t.Errorf("expected the record of rars, got: %d other bytes", len(got))
 	}
-	// Cut in the record, the archive loses its end header too.
-	cut := bytes.Clone(whole[:rec.End-10])
+	cut := whole[:rec.End-10]
+	records, err = FindRecords(bytes.NewReader(cut), 0, int64(len(cut)))
+	if err != nil || len(records) != 1 {
+		t.Fatalf("expected one record, got: %d and %v", len(records), err)
+	}
 	var out bytes.Buffer
-	report, err := RepairArchive5(&out, bytes.NewReader(cut), int64(len(cut)), RepairOptions{
-		EndHeader: func(archive io.ReaderAt, size int64, tail []byte) ([]byte, error) {
-			got := make([]byte, size)
-			if err := readAt(archive, got, 0); err != nil {
-				return nil, err
-			}
-			if !bytes.Equal(got, whole[:rec.End]) || len(tail) != 0 {
-				t.Errorf("expected the repaired archive up to its end header, got: %d bytes and %x", size, tail)
-			}
-			return whole[rec.End:], nil
-		},
-	})
-	if err != nil {
+	if err := records[0].Rewrite(&out, bytes.NewReader(cut), EncodeOptions{}); err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
-	if !bytes.Equal(out.Bytes(), whole) || !report.RecordRebuilt || !report.EndRebuilt {
-		t.Errorf("expected the whole archive, got: %+v", report)
+	if records[0].End != rec.End || records[0].InPlace(int64(len(cut))) || !bytes.Equal(out.Bytes(), whole[rec.Start:rec.End]) {
+		t.Errorf("expected the whole record from %d to %d, got: %d to %d", rec.Start, rec.End, records[0].Start, records[0].End)
 	}
 }
 
@@ -330,57 +398,205 @@ func TestEncodeRecord3MatchesRars(t *testing.T) {
 	}
 }
 
+// sectorRecord finds the record of an archive by its mark.
+func sectorRecord(t testing.TB, b []byte) *SectorRecord {
+	t.Helper()
+	le := binary.LittleEndian
+	var rec *SectorRecord
+	var err error
+	var data int
+	if at := bytes.LastIndex(b, []byte(protectMark)) - 18; at >= 0 {
+		data = at + protectHeadSize
+		rec, err = ParseProtect(b[at:], int64(at), int64(le.Uint32(b[at+7:])))
+	} else {
+		at := bytes.LastIndex(b, []byte("RR"+serviceMark)) - 32
+		data = at + int(le.Uint16(b[at+5:]))
+		rec, err = ParseService(b[at+34:], int64(at), int64(le.Uint32(b[at+7:])))
+	}
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	rec.Data = volume(b[data:][:RecordSize3(rec.Sectors*Sector, rec.Parity)])
+	return rec
+}
+
 func TestRepairSectors(t *testing.T) {
 	t.Parallel()
-	whole := testFile(t, "rar20.rar")
-	mark := bytes.LastIndex(whole, []byte(protectMark))
-	header := whole[mark-18:]
-	p := ProtectRecord{
-		Offset:  int64(mark - 18),
-		Parity:  binary.LittleEndian.Uint16(header[12:]),
-		Sectors: binary.LittleEndian.Uint32(header[14:]),
-		Mark:    [8]byte([]byte(protectMark)),
-	}
-	record := header[protectHeadSize:][:RecordSize3(p.Offset, int64(p.Parity))]
-	repair2 := func(b []byte) ([]Patch, error) {
-		return RepairProtect(bytes.NewReader(b), int64(len(b)), p, bytes.NewReader(record), int64(len(record)))
-	}
-	checkSectors(t, "RAR 2", whole, p.Offset, int64(p.Parity), repair2)
-
-	whole = testFile(t, "rar29.rar")
-	start := int64(bytes.LastIndex(whole, []byte("RRProtect+")) - 32)
-	parity := int64(binary.LittleEndian.Uint32(whole[start+42:]))
-	record = whole[start+int64(binary.LittleEndian.Uint16(whole[start+5:])):][:RecordSize3(start, parity)]
-	repair3 := func(b []byte) ([]Patch, error) {
-		return RepairService(bytes.NewReader(b), start, bytes.NewReader(record), int64(len(record)))
-	}
-	checkSectors(t, "RAR 3", whole, start, parity, repair3)
-	if _, err := RepairService(bytes.NewReader(whole), start, bytes.NewReader(record), int64(len(record)-1)); !errors.Is(err, ErrRecord) {
-		t.Errorf("expected %v, got: %v", ErrRecord, err)
+	for _, name := range []string{"rar20.rar", "rar29.rar"} {
+		whole := testFile(t, name)
+		rec := sectorRecord(t, whole)
+		repair := func(b []byte) *Sectors {
+			s, err := rec.Locate(bytes.NewReader(b), int64(len(b)))
+			if err != nil {
+				t.Fatalf("%s: expected no error, got: %v", name, err)
+			}
+			if err := s.Solve(inMemory); err != nil {
+				t.Fatalf("%s: expected no error, got: %v", name, err)
+			}
+			return s
+		}
+		same := func(s *Sectors) bool {
+			got := make([]byte, s.Size)
+			return readAt(s, got, 0) == nil && bytes.Equal(got, whole[:s.Size])
+		}
+		if s := repair(whole); s.Damaged != 0 || !same(s) {
+			t.Errorf("%s: expected no damage, got: %+v", name, s.Pieces)
+		}
+		b := bytes.Clone(whole)
+		for i := range min(rec.Parity*Sector, rec.Header) {
+			b[i] ^= 0xa5
+		}
+		if s := repair(b); s.Missing() != 0 || s.Solved == 0 || !same(s) {
+			t.Errorf("%s: expected the archive before the damage, got: %+v", name, s.Pieces)
+		}
+		for i := int64(0); i < rec.Header; i += Sector {
+			b[i] ^= 0xff
+		}
+		if s := repair(b); s.Missing() == 0 {
+			t.Errorf("%s: expected damage that stays, got: %+v", name, s.Pieces)
+		}
 	}
 }
 
-func checkSectors(t *testing.T, name string, whole []byte, size, parity int64, repair func([]byte) ([]Patch, error)) {
-	t.Helper()
-	patches, err := repair(whole)
-	if err != nil || len(patches) != 0 {
-		t.Errorf("%s: expected no patches, got: %d and %v", name, len(patches), err)
+// TestSplitSectors holds that two sectors with one parity sector are repaired if
+// the damage of one ends before that of the other starts.
+func TestSplitSectors(t *testing.T) {
+	t.Parallel()
+	const size = 9000
+	data := sample(size, 12)
+	var record bytes.Buffer
+	if _, err := EncodeRecord3(&record, bytes.NewReader(data), size, 5, EncodeOptions{}); err != nil {
+		t.Fatalf("expected no error, got: %v", err)
 	}
-	b := bytes.Clone(whole)
-	for i := range min(parity*Sector, size) {
-		b[i] ^= 0xa5
+	for _, test := range []struct {
+		name          string
+		first, second [2]int // The damage of sectors 2 and 7.
+		missing       int64
+	}{
+		{"first before second", [2]int{10, 110}, [2]int{216, 296}, 0},
+		{"second before first", [2]int{300, 512}, [2]int{0, 290}, 0},
+		{"no gap", [2]int{10, 20}, [2]int{20, 30}, 2},
+		{"overlap", [2]int{10, 110}, [2]int{50, 300}, 2},
+	} {
+		b := bytes.Clone(data)
+		for i := test.first[0]; i < test.first[1]; i++ {
+			b[2*Sector+i] ^= byte(i) | 1
+		}
+		for i := test.second[0]; i < test.second[1]; i++ {
+			b[7*Sector+i] ^= byte(i) | 2
+		}
+		rec := &SectorRecord{Header: size, Sectors: sectorsOf(size), Parity: 5, Data: volume(record.Bytes())}
+		s, err := rec.Locate(bytes.NewReader(b), size)
+		if err != nil {
+			t.Fatalf("%s: expected no error, got: %v", test.name, err)
+		}
+		if err := s.Solve(inMemory); err != nil {
+			t.Fatalf("%s: expected no error, got: %v", test.name, err)
+		}
+		if got := s.Missing(); got != test.missing {
+			t.Errorf("%s: expected %d missing sectors, got: %d", test.name, test.missing, got)
+			continue
+		}
+		got := make([]byte, size)
+		if err := readAt(s, got, 0); err != nil {
+			t.Fatalf("%s: expected no error, got: %v", test.name, err)
+		}
+		if bytes.Equal(got, data) != (test.missing == 0) {
+			t.Errorf("%s: expected the data before the damage only after a repair", test.name)
+		}
 	}
-	if patches, err = repair(b); err != nil {
-		t.Fatalf("%s: expected no error, got: %v", name, err)
+}
+
+func TestMovedSectors(t *testing.T) {
+	t.Parallel()
+	const size = 50001
+	data := sample(size, 9)
+	parity := ParitySectors(size, 10)
+	var record bytes.Buffer
+	if _, err := EncodeRecord3(&record, bytes.NewReader(data), size, parity, EncodeOptions{}); err != nil {
+		t.Fatalf("expected no error, got: %v", err)
 	}
-	if !bytes.Equal(patchAll(b, patches), whole) {
-		t.Errorf("%s: expected the archive before the damage", name)
+	for _, test := range []struct {
+		name        string
+		at, out, in int
+		missing     bool
+	}{
+		{"bytes went missing", 7000, 1000, 0, false},
+		{"one byte went missing", 0, 1, 0, false},
+		{"bytes came in", 30000, 0, 77, false},
+		{"bytes came first", 0, 0, 70000, false},
+		{"the end went missing", size - 100, 100, 0, false},
+		{"too many went missing", 7000, 9000, 0, true},
+	} {
+		b := bytes.Join([][]byte{data[:test.at], make([]byte, test.in), data[test.at+test.out:]}, nil)
+		rec := &SectorRecord{Header: int64(len(b)), Sectors: sectorsOf(size), Parity: parity, Data: volume(record.Bytes())}
+		b = append(b, "the header of the record"...)
+		s, err := rec.Locate(bytes.NewReader(b), int64(len(b)))
+		if err != nil {
+			t.Fatalf("%s: expected no error, got: %v", test.name, err)
+		}
+		if err := s.Solve(inMemory); err != nil {
+			t.Fatalf("%s: expected no error, got: %v", test.name, err)
+		}
+		if missing := s.Missing() != 0; missing != test.missing {
+			t.Errorf("%s: expected missing sectors to be %t, got: %+v", test.name, test.missing, s.Pieces)
+			continue
+		}
+		got := make([]byte, s.Size)
+		if err := readAt(s, got, 0); err != nil {
+			t.Fatalf("%s: expected no error, got: %v", test.name, err)
+		}
+		if test.missing {
+			got = append(got[:7000], got[16500:]...)
+			data := append(data[:7000:7000], data[16500:]...)
+			if !bytes.Equal(got, data) {
+				t.Errorf("%s: expected the rest of the data", test.name)
+			}
+			continue
+		}
+		if !bytes.Equal(got, data) {
+			t.Errorf("%s: expected the data before the damage, got: %+v", test.name, s.Pieces)
+		}
 	}
-	for i := int64(0); i < size; i += Sector {
-		b[i] ^= 0xff
+}
+
+func TestSectorRecordErrors(t *testing.T) {
+	t.Parallel()
+	header, err := ProtectHeader(5000, 3)
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
 	}
-	if _, err = repair(b); !errors.Is(err, ErrDamage) {
-		t.Errorf("%s: expected %v, got: %v", name, ErrDamage, err)
+	extra, err := ServiceExtra(5000, 3)
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	good := RecordSize3(5000, 3)
+	bad := bytes.Clone(header)
+	bad[20]++
+	huge := bytes.Clone(extra)
+	huge[18], huge[19] = 0xff, 0xff
+	for _, test := range []struct {
+		name  string
+		parse func() (*SectorRecord, error)
+	}{
+		{"a wrong size", func() (*SectorRecord, error) { return ParseProtect(header, 0, good+1) }},
+		{"a wrong mark", func() (*SectorRecord, error) { return ParseProtect(bad, 0, good) }},
+		{"a short header", func() (*SectorRecord, error) { return ParseProtect(header[:20], 0, good) }},
+		{"a wrong size of RAR 3", func() (*SectorRecord, error) { return ParseService(extra, 0, good-1) }},
+		{"a short field", func() (*SectorRecord, error) { return ParseService(extra[:19], 0, good) }},
+		{"too many sectors", func() (*SectorRecord, error) { return ParseService(huge, 0, good) }},
+	} {
+		if _, err := test.parse(); !errors.Is(err, ErrRecord) {
+			t.Errorf("%s: expected %v, got: %v", test.name, ErrRecord, err)
+		}
+	}
+	rec, err := ParseService(extra, 5000, good)
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	rec.Data = volume(make([]byte, 5))
+	if _, err := rec.Locate(bytes.NewReader(make([]byte, 5000)), 5000); !errors.Is(err, ErrRecord) {
+		t.Errorf("expected %v, got: %v", ErrRecord, err)
 	}
 }
 
@@ -468,7 +684,7 @@ func TestRev3(t *testing.T) {
 		clear(b[len(b)-rev3Trailer:])
 	}
 	files := []*Memory{{}, {}, {}}
-	if err := EncodeRev3(asVolumes(volumes), []io.WriterAt{files[0], files[1], files[2]}); err != nil {
+	if err := EncodeRev3(asVolumes(volumes), []io.WriterAt{files[0], files[1], files[2]}, true); err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
 	revs := make([]*Rev3, len(files))
@@ -503,7 +719,10 @@ func TestRev3(t *testing.T) {
 			broken[test.gone] = nil
 		}
 		made := storages{}
-		out, err := RepairRev3(asVolumes(broken), 3, test.revs, unchecked, made.create)
+		out, verified, err := RepairRev3(asVolumes(broken), 3, test.revs, unchecked, made.create)
+		if verified != (err == nil) {
+			t.Errorf("%s: expected verified to be %t, got: %t", test.name, err == nil, verified)
+		}
 		if !errors.Is(err, test.want) {
 			t.Errorf("%s: expected %v, got: %v", test.name, test.want, err)
 		}
@@ -513,6 +732,45 @@ func TestRev3(t *testing.T) {
 			} else if want && !bytes.Equal(made[i].Bytes(), volumes[i]) {
 				t.Errorf("%s: volume %d: expected its bytes before the damage", test.name, i)
 			}
+		}
+	}
+}
+
+// TestRev3Unverified holds that a repair without a spare recovery volume tells
+// that damage in the other volumes can be in the one that was made.
+func TestRev3Unverified(t *testing.T) {
+	t.Parallel()
+	volumes := testVolumes()
+	for _, trailer := range []bool{true, false} {
+		file := new(Memory)
+		if trailer {
+			for _, b := range volumes {
+				clear(b[len(b)-rev3Trailer:])
+			}
+		}
+		if err := EncodeRev3(asVolumes(volumes), []io.WriterAt{file}, trailer); err != nil {
+			t.Fatalf("expected no error, got: %v", err)
+		}
+		rev, err := ParseRev3("set4_1_1.rev", file, int64(len(file.Bytes())))
+		if err != nil || rev.Trailer != trailer {
+			t.Fatalf("expected a volume with a trailer to be %t, got: %+v and %v", trailer, rev, err)
+		}
+		set := asVolumes(volumes)
+		set[1] = Volume{}
+		for _, state := range []VolumeState{Intact, Unchecked} {
+			check := func(v Volume) (VolumeState, bool, int64, error) { return state, false, v.Size, nil }
+			made := storages{}
+			out, verified, err := RepairRev3(set, 1, []*Rev3{rev}, check, made.create)
+			if err != nil || out[1].State != Rebuilt || !bytes.Equal(made[1].Bytes(), volumes[1]) {
+				t.Errorf("expected volume 1 to be rebuilt, got: %+v and %v", out, err)
+			}
+			if verified != (state == Intact) {
+				t.Errorf("%v: expected verified to be %t, got: %t", state, state == Intact, verified)
+			}
+		}
+		volumes = testVolumes()
+		if room, err := RoomRev3(asVolumes(volumes)); room || err != nil {
+			t.Errorf("expected no room for a trailer, got: %t and %v", room, err)
 		}
 	}
 }
@@ -542,35 +800,46 @@ func TestOldRevNames(t *testing.T) {
 	}
 }
 
-func FuzzRepairArchive5(f *testing.F) {
-	f.Add(testFile(f, "rar50.rar"))
+func FuzzRepairShards(f *testing.F) {
+	f.Add(testFile(f, "rar50.rar"), uint16(0))
 	data := sample(700, 5)
-	f.Add(append(append(append(data, 1), record5(f, sample(700, 5), 50, EncodeOptions{})...), 0))
-	f.Fuzz(func(t *testing.T, b []byte) {
-		var out bytes.Buffer
-		report, err := RepairArchive5(&out, bytes.NewReader(b), int64(len(b)), RepairOptions{})
-		if err != nil && out.Len() != 0 {
-			t.Errorf("expected no output with an error, got: %d bytes and %v", out.Len(), err)
+	f.Add(append(append(append(data, 1), record5(f, sample(700, 5), 50, EncodeOptions{})...), 0), uint16(0))
+	f.Fuzz(func(t *testing.T, b []byte, base uint16) {
+		_, s, _, err := repair5(b, int64(base))
+		if s == nil {
+			return
 		}
-		if err == nil && report.Changed == bytes.Equal(out.Bytes(), b) {
-			t.Errorf("expected a report that tells the change, got: %+v", report)
+		if err == nil && s.Missing() != 0 {
+			t.Errorf("expected no missing shards, got: %+v", s.Pieces)
 		}
+		_, _ = s.Start(), s.Origin()+s.End()
 	})
 }
 
 func FuzzRepairSectors(f *testing.F) {
-	f.Add(sample(1500, 6), sample(3*tagSize+Sector, 7), uint16(1))
-	f.Fuzz(func(_ *testing.T, b, record []byte, parity uint16) {
-		size := int64(len(b))
-		r := bytes.NewReader(b)
-		patches, err := RepairService(r, size, bytes.NewReader(record), int64(len(record)))
-		if err == nil {
-			patchAll(b, patches)
+	f.Add(sample(1500, 6), sample(3*tagSize+Sector, 7), uint8(3), uint16(1500))
+	data := sample(5000, 1)
+	var record bytes.Buffer
+	if _, err := EncodeRecord3(&record, bytes.NewReader(data), 5000, 2, EncodeOptions{}); err != nil {
+		f.Fatalf("expected no error, got: %v", err)
+	}
+	f.Add(append(data[:700:700], data[800:]...), record.Bytes(), uint8(10), uint16(4900))
+	f.Fuzz(func(t *testing.T, b, record []byte, sectors uint8, header uint16) {
+		rec := &SectorRecord{
+			Header: int64(min(int(header), len(b))), Sectors: int64(sectors), Data: volume(record),
+			Parity: (int64(len(record)) - int64(sectors)*tagSize) / Sector,
 		}
-		p := ProtectRecord{Offset: size, Parity: parity, Sectors: uint32(size / Sector), Mark: [8]byte([]byte(protectMark))}
-		if patches, err = RepairProtect(r, size, p, bytes.NewReader(record), int64(len(record))); err == nil {
-			patchAll(b, patches)
+		s, err := rec.Locate(bytes.NewReader(b), int64(len(b)))
+		if err != nil {
+			return
 		}
+		if err := s.Solve(inMemory); err != nil {
+			t.Errorf("expected no error, got: %v", err)
+		}
+		if err := readAt(s, make([]byte, s.Size), 0); err != nil && s.Size > 0 {
+			t.Errorf("expected no error, got: %v", err)
+		}
+		_, _ = s.Start(), s.Origin()+s.End()
 	})
 }
 
@@ -581,7 +850,7 @@ func FuzzRev(f *testing.F) {
 	}
 	f.Add("", file.Bytes(), sample(1000, 3))
 	file = new(Memory)
-	if err := EncodeRev3(asVolumes(testVolumes()[2:]), []io.WriterAt{file}); err != nil {
+	if err := EncodeRev3(asVolumes(testVolumes()[2:]), []io.WriterAt{file}, true); err != nil {
 		f.Fatalf("expected no error, got: %v", err)
 	}
 	f.Add("", file.Bytes(), sample(1000, 3))
@@ -600,7 +869,7 @@ func FuzzRev(f *testing.F) {
 			volumes := make([]Volume, rev.Data)
 			volumes[0] = volume(first)
 			check := func(v Volume) (VolumeState, bool, int64, error) { return Unchecked, false, v.Size, nil }
-			if _, err := RepairRev3(volumes, rev.Count, []*Rev3{rev}, check, storages{}.create); err != nil {
+			if _, _, err := RepairRev3(volumes, rev.Count, []*Rev3{rev}, check, storages{}.create); err != nil {
 				return
 			}
 		}

@@ -196,6 +196,7 @@ type file50 struct {
 	hasRedir  bool
 
 	times   [3]time.Time // Modified, created and accessed.
+	owner   *Owner
 	subdata []byte
 }
 
@@ -527,6 +528,8 @@ func (f *file50) parseRecord(kind uint64, data []byte, service bool) error {
 			return fault(ErrFormat, "the link record does not match its size")
 		}
 		f.target, f.hasRedir = string(r.bytes(n)), true
+	case extra50Owner:
+		f.owner = parseOwner50(data)
 	case extra50Subdata:
 		f.subdata = data
 	}

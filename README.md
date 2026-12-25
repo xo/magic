@@ -170,10 +170,12 @@ the LZX of CAB and CHM files, `compress/lzfse` the LZFSE of Apple, and
 
 ### RAR archives
 
-`compress/rar` reads and writes RAR archives, from RAR 1.3 to RAR 7, with
-passwords, comments, solid archives, volumes and recovery records. It is a port
-of [rars](https://github.com/bitplane/rars), and writes the same bytes (D74,
-D75). magic does not import it. This program lists the files of an archive:
+`compress/rar` reads, writes, changes and repairs RAR archives, from RAR 1.3
+to RAR 7, with passwords, comments, solid archives, volumes and recovery
+records. It keeps the owners of Unix and the streams and access control lists
+of NTFS. It is a port of [rars](https://github.com/bitplane/rars). Where rars
+lacks a feature of the program rar, the package does what rar does (D74 to
+D76). magic does not import it. This program lists the files of an archive:
 
 ```go
 r, err := rar.NewReader(f, size, &rar.ReaderOptions{Password: "secret"})
@@ -201,6 +203,33 @@ if _, err := io.WriteString(f, "hello"); err != nil {
 }
 return w.Close()
 ```
+
+To change an archive, write a new one. `Writer.Copy` takes a file from the old
+archive without packing it again. This program deletes a file:
+
+```go
+opts, err := r.WriterOptions()
+if err != nil {
+	return err
+}
+w, err := rar.NewWriter(out, opts)
+if err != nil {
+	return err
+}
+for _, file := range r.Files {
+	if file.Name == "old.txt" {
+		continue
+	}
+	if err := w.Copy(file); err != nil {
+		return err
+	}
+}
+return w.Close()
+```
+
+`rar.Repair` repairs a damaged archive. `rar.CreateRecoveryVolumes` makes
+`.rev` files for an archive in volumes, and `rar.RepairVolumes` makes missing
+volumes again with them.
 
 ## Read a Compound File
 

@@ -202,16 +202,55 @@ func TestCSV(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		in   string
+		sep  byte
 		want bool
 	}{
-		{"a,b,c\n1,2,3\n", true},
-		{"a,b\n1,2,3\n", false},
-		{"\"a,b\",c\n1,2\n", true},
-		{"no commas\nat all\n", false},
-		{"a,b\n", false}, // one line
+		{"a,b,c\n1,2,3\n", ',', true},
+		{"a,b\n1,2,3\n", ',', false},
+		{"\"a,b\",c\n1,2\n", ',', true},
+		{"no commas\nat all\n", ',', false},
+		{"a,b\n", ',', false}, // one line
+		{"a\tb\n1\t2\n", '\t', true},
+		{"a\tb\n1\t2\n", ',', false},
+		{"\"a;b\";c\n1;2\n", ';', true},
 	} {
-		if got := csvParse([]byte(test.in)); got != test.want {
-			t.Errorf("%q: expected %v, got: %v", test.in, test.want, got)
+		if got := csvParse([]byte(test.in), test.sep); got != test.want {
+			t.Errorf("%q, separator %q: expected %v, got: %v", test.in, test.sep, test.want, got)
+		}
+	}
+}
+
+// TestSeparatedValues checks the name of each kind of separated values, and
+// that the comma wins over the tab, and the tab over the semicolon.
+func TestSeparatedValues(t *testing.T) {
+	t.Parallel()
+	e := New(&rules.Database{})
+	for _, test := range []struct {
+		in, desc, mime string
+	}{
+		{"a,b\n1,2\n", "CSV ASCII text", "text/csv"},
+		{"a\tb\n1\t2\n", "tab separated values ASCII text", "text/tab-separated-values"},
+		{"a;b\n1;2\n", "semicolon separated values ASCII text", "text/semicolon-separated-values"},
+		{"a,b\t;c\n1,2\t;3\n", "CSV ASCII text", "text/csv"},
+		{"a,b\tc;d\n1\t2;3\n", "tab separated values ASCII text", "text/tab-separated-values"},
+		{"a|b\n1|2\n", "ASCII text", "text/plain"},
+	} {
+		for _, form := range []struct {
+			flags Flags
+			want  string
+		}{
+			{None, test.desc},
+			{MimeType, test.mime},
+			{MimeEncoding, "us-ascii"},
+		} {
+			got, err := e.Buffer([]byte(test.in), form.flags)
+			if err != nil {
+				t.Errorf("%q, flags %#x: expected no error, got: %v", test.in, form.flags, err)
+				continue
+			}
+			if got != form.want {
+				t.Errorf("%q, flags %#x: expected %q, got: %q", test.in, form.flags, form.want, got)
+			}
 		}
 	}
 }

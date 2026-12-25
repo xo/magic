@@ -516,12 +516,28 @@ out:
 	return 0
 }
 
-// csv is file_is_csv.
+// separated is sv of is_csv.c: the kinds of separated values, in the order
+// that csv tries them.
+var separated = [...]struct {
+	sep        byte
+	desc, mime string
+}{
+	{',', "CSV", "text/csv"},
+	{'\t', "tab separated values", "text/tab-separated-values"},
+	{';', "semicolon separated values", "text/semicolon-separated-values"},
+}
+
+// csv is file_is_csv. The first separator that csvParse accepts names the
+// kind.
 func (st *state) csv(buf []byte, looksText bool, code string) int {
 	if !looksText || st.flags&(Apple|Extension) != 0 {
 		return 0
 	}
-	if !csvParse(buf) {
+	i := 0
+	for i < len(separated) && !csvParse(buf, separated[i].sep) {
+		i++
+	}
+	if i == len(separated) {
 		return 0
 	}
 	mime := st.flags & Mime
@@ -529,22 +545,23 @@ func (st *state) csv(buf []byte, looksText bool, code string) int {
 		return 1
 	}
 	if mime != 0 {
-		st.printf("text/csv")
+		st.printf("%s", separated[i].mime)
 		return 1
 	}
 	if code == "" {
 		// libmagic has no encoding when its test is off.
-		st.printf("CSV text")
+		st.printf("%s text", separated[i].desc)
 		return 1
 	}
-	st.printf("CSV %s text", code)
+	st.printf("%s %s text", separated[i].desc, code)
 	return 1
 }
 
 // csvLines is CSV_LINES: how many lines csvParse reads.
 const csvLines = 10
 
-func csvParse(b []byte) bool {
+// csvParse is csv_parse, for the separator sep.
+func csvParse(b []byte, sep byte) bool {
 	nf, tf, nl := 0, 0, 0
 	for p := 0; p < len(b); {
 		c := b[p]
@@ -565,7 +582,7 @@ func csvParse(b []byte) bool {
 				}
 				quote = !quote
 			}
-		case ',':
+		case sep:
 			nf++
 		case '\n':
 			nl++

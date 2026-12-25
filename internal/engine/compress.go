@@ -130,7 +130,7 @@ func (st *state) zmagic(b *buffer) int {
 		} else if !strings.HasPrefix(string(buf), c.magic) {
 			continue
 		}
-		urv, out := st.uncompress(i, buf)
+		urv, out := st.decode(i, buf)
 		if urv == noData {
 			continue
 		}

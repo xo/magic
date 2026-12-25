@@ -19,7 +19,7 @@ import (
 //go:embed rules.flate
 var compressed []byte
 
-var load = sync.OnceValues(func() (*rules.Database, error) {
+var load = sync.OnceValues(func() (*rules.Table, error) {
 	b, err := io.ReadAll(flate.NewReader(bytes.NewReader(compressed)))
 	if err != nil {
 		return nil, fmt.Errorf("expanding the rules: %w", err)
@@ -28,6 +28,6 @@ var load = sync.OnceValues(func() (*rules.Database, error) {
 })
 
 // Load returns the compiled rules. It expands them the first time.
-func Load() (*rules.Database, error) {
+func Load() (*rules.Table, error) {
 	return load()
 }

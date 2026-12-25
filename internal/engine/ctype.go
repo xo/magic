@@ -27,7 +27,7 @@ func toUpper(c byte) byte {
 
 // at returns s[i], or 0 when i is out of s, as a read of a C string that
 // ends in NUL.
-func at(s []byte, i int) byte {
+func at[S ~string | ~[]byte](s S, i int) byte {
 	if i < 0 || i >= len(s) {
 		return 0
 	}

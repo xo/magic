@@ -136,8 +136,8 @@ func strtrim(s []byte) []byte {
 }
 
 // mprint is mprint of softmagic.c.
-func (st *state) mprint(m *rules.Entry) int {
-	desc := cstr(m.Desc[:])
+func (st *state) mprint(m *rules.Rule) int {
+	desc := []byte(m.Desc)
 	if x, ok := st.varexpand(desc, 512); ok {
 		desc = x
 	}
@@ -188,9 +188,9 @@ func (st *state) mprint(m *rules.Entry) int {
 		return printer(p.q(), true, 666)
 	case rules.String, rules.PString, rules.BEString16, rules.LEString16:
 		if m.Reln == '=' || m.Reln == '!' {
-			return st.cprintf(st.format(desc, "%s", 673), cstring(st.printableC(m.Value[:], len(m.Value), 512)))
+			return st.cprintf(st.format(desc, "%s", 673), cstring(st.printableC([]byte(m.Value), len(m.Value), 512)))
 		}
-		if m.Value[0] == 0 {
+		if at(m.Value, 0) == 0 {
 			if i := bytes.IndexAny(p.str(), "\r\n"); i >= 0 {
 				p[i] = 0
 			}
@@ -198,6 +198,11 @@ func (st *state) mprint(m *rules.Entry) int {
 		str := p[:]
 		if m.StrFlags()&rules.StrTrim != 0 {
 			str = strtrim(str)
+			// file_strtrim ends the string in the value itself, and
+			// moffset measures it there.
+			if n := bytes.Index(p.str(), str); len(str) > 0 && n+len(str) < len(p) {
+				p[n+len(str)] = 0
+			}
 		}
 		if st.cprintf(st.format(desc, "%s", 689), cstring(st.printableC(str, len(str), 512))) == -1 {
 			return -1
@@ -238,7 +243,7 @@ func (st *state) mprint(m *rules.Entry) int {
 		}
 		return st.cprintf(st.format(desc, "%s", 800), cstring(st.printableC(cp, int(st.search.rmLen), 512)))
 	case rules.Default, rules.Clear:
-		return st.printf("%s", cstr(m.Desc[:]))
+		return st.printf("%s", m.Desc)
 	case rules.Indirect, rules.Use, rules.Name:
 	case rules.DER:
 		return st.cprintf(st.format(desc, "%s", 820), cstring(st.printableC(p[:], len(p), 512)))
@@ -251,7 +256,7 @@ func (st *state) mprint(m *rules.Entry) int {
 	case rules.MSDOSTime, rules.BEMSDOSTime, rules.LEMSDOSTime:
 		return st.cprintf(st.format(desc, "%s", 846), cstringS(fmtDOSTime(p.h())))
 	case rules.Octal:
-		return st.cprintf(st.format(desc, "%s", 852), cstringS(fmtNum(cstr(m.Value[:]), 8)))
+		return st.cprintf(st.format(desc, "%s", 852), cstringS(fmtNum(cstr([]byte(m.Value)), 8)))
 	default:
 		st.magErr("invalid m->type (%d) in mprint()", m.Type)
 		return -1

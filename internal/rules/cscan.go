@@ -176,7 +176,13 @@ func strtod(s []byte, i int, bits int) (v float64, end int, ok bool) {
 				j = k + 1
 			}
 		}
-		return math.NaN(), j, true
+		// The NaN of the C library has other bits than math.NaN, and the
+		// entry holds them.
+		nan := uint64(0x7ff8000000000000)
+		if at(s, i) == '-' {
+			nan |= 1 << 63
+		}
+		return math.Float64frombits(nan), j, true
 	}
 	hex := at(s, j) == '0' && lower(at(s, j+1)) == 'x'
 	base := 10
@@ -186,13 +192,16 @@ func strtod(s []byte, i int, bits int) (v float64, end int, ok bool) {
 		k += 2
 	}
 	mantissa := 0
+	zero := true
 	for digit(at(s, k), base) >= 0 {
+		zero = zero && at(s, k) == '0'
 		k++
 		mantissa++
 	}
 	if at(s, k) == '.' {
 		k++
 		for digit(at(s, k), base) >= 0 {
+			zero = zero && at(s, k) == '0'
 			k++
 			mantissa++
 		}
@@ -225,7 +234,12 @@ func strtod(s []byte, i int, bits int) (v float64, end int, ok bool) {
 		// Go wants an exponent on a hexadecimal float, and C does not.
 		text = append(append([]byte(nil), text...), 'p', '0')
 	}
-	return parseFloat(text, bits, k)
+	v, end, ok = parseFloat(text, bits, k)
+	if v == 0 && !zero {
+		// C gives ERANGE for a number that is too small, and Go does not.
+		ok = false
+	}
+	return v, end, ok
 }
 
 func hasExponent(b []byte) bool {

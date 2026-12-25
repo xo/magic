@@ -220,9 +220,7 @@ func (st *state) json(buf []byte) int {
 	if st.flags&(Apple|Extension) != 0 {
 		return 0
 	}
-	var counts [jsonMax]int
-	p := 0
-	jt := jsonParse(buf, &p, &counts, 0)
+	jt := st.jsonKind(buf)
 	if jt == 0 {
 		return 0
 	}
@@ -244,6 +242,20 @@ func (st *state) json(buf []byte) int {
 		st.printf("New Line Delimited JSON text data")
 	}
 	return 1
+}
+
+// jsonKind is jsonParse on the whole of buf, once for a detection.
+func (st *state) jsonKind(buf []byte) int {
+	for _, j := range st.shared.jsons {
+		if same(j.data, buf) {
+			return j.kind
+		}
+	}
+	var counts [jsonMax]int
+	p := 0
+	jt := jsonParse(buf, &p, &counts, 0)
+	st.shared.jsons = append(st.shared.jsons, jsonData{buf, jt})
+	return jt
 }
 
 func jsonIsSpace(c byte) bool { return c == ' ' || c == '\n' || c == '\r' || c == '\t' }

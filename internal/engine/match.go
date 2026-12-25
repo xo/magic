@@ -33,6 +33,7 @@ import (
 	"bytes"
 	"io"
 	"math"
+	"strings"
 
 	"github.com/xo/magic/internal/rules"
 )
@@ -112,11 +113,8 @@ func (b *buffer) fill() bool {
 // elen is the length of the end of the file that fill read.
 func (b *buffer) elen() int { return len(b.ebuf) }
 
-// table is one set of compiled rules, as one mlist of libmagic.
-type table struct {
-	entries []rules.Entry
-	rx      []regexSlot
-}
+// oneRule is the list kept of a pass over one rule, the rule of a name.
+var oneRule = []int32{0}
 
 // matchVars are the variables that the calls of match share through
 // pointers in libmagic.
@@ -126,10 +124,10 @@ type matchVars struct {
 	firstline bool
 }
 
-// match is match of softmagic.c. It tries the n entries of t from start, a
-// rule and its continuations at a time, on b at offset o. It returns -1 on
-// an error, and otherwise the value of returnval.
-func (st *state) match(t *table, start, n int, b *buffer, o uint64, mode rules.Flag, text, flip bool,
+// match is match of softmagic.c. It tries the rules of p, a rule and its
+// continuations at a time, on b at offset o. It returns -1 on an error, and
+// otherwise the value of returnval.
+func (st *state) match(p *pass, b *buffer, o uint64, mode rules.Flag, text, flip bool,
 	ic, nc *uint16, mv *matchVars, returnval *int, found *bool) int {
 	var bb buffer
 	var rv0 int
@@ -144,41 +142,67 @@ func (st *state) match(t *table, start, n int, b *buffer, o uint64, mode rules.F
 	contLevel := 0
 	st.checkMem(contLevel)
 
-	for mi := 0; mi < n; mi++ {
-		m := &t.entries[start+mi]
-		flush := false
-		// A caller can stop a detection between the rules.
-		if mi&63 == 0 && st.ctx != nil && st.ctx.Err() != nil {
-			st.errorf("%v", st.ctx.Err())
-			return -1
-		}
-
-		skip := func() {
-			// Skip the continuations of this rule.
-			for mi < n-1 && t.entries[start+mi+1].ContLevel != 0 {
-				mi++
+	// g is rule k of p, and m its line mi. This loop reads the first line of
+	// each rule, and the loop in it reads the lines after that. When the end
+	// of the file cannot be read, libmagic goes on with the next line here.
+	var g []rules.Rule
+	k, mi := -1, 0
+rules:
+	for {
+		if mi++; mi >= len(g) {
+			k++
+			// A caller can stop a detection between the rules.
+			if p.upto&63 < 2 && st.ctx != nil && st.ctx.Err() != nil {
+				st.errorf("%v", st.ctx.Err())
+				return -1
 			}
+			if g = p.rule(k); g == nil {
+				return *returnval
+			}
+			mi = 0
+			// A rule at an offset from the end of bytes that are not a file
+			// reads the buffer that a rule before it set, which is b, or no
+			// bytes. p can leave that rule out.
+			if bb.data == nil && p.setBefore(k) {
+				bb.data = b.data
+			}
+		}
+		m := &g[mi]
+		// skip goes to the next rule. miss does too, and the other walks of
+		// the detection leave this rule out.
+		skip := func() {
+			mi = len(g)
 			contLevel = 0
+		}
+		miss := func() {
+			if mi == 0 && st.err == nil {
+				k = p.drop(k)
+			}
+			skip()
 		}
 
 		if m.Type != rules.Name {
 			f := m.StrFlags() & (rules.StrBinTest | rules.StrTextTest)
 			if m.Type.IsString() && (text && f == rules.StrBinTest || !text && f == rules.StrTextTest) ||
 				m.Flag&mode != mode {
-				skip()
+				miss()
 				continue
 			}
 		}
-		if !st.setOffset(m, &bb, b, o, contLevel) {
-			if b.ebad {
-				continue
+		ok := st.setOffset(m, &bb, b, o, contLevel)
+		if bb.data != nil && p.set == 0 {
+			p.set = p.kept[k] + 1
+		}
+		if !ok {
+			if !b.ebad {
+				miss()
 			}
-			skip()
 			continue
 		}
 		st.line = m.Lineno
 
-		switch st.mget(t, start+mi, b, &bb, o, contLevel, mode, text, flip, ic, nc, mv, returnval, found) {
+		flush := false
+		switch st.mget(m, b, &bb, o, contLevel, mode, text, flip, ic, nc, mv, returnval, found) {
 		case -1:
 			return -1
 		case 0:
@@ -188,17 +212,20 @@ func (st *state) match(t *table, start, n int, b *buffer, o uint64, mode rules.F
 				*found = true
 				*returnval = 1
 			}
-			switch st.check(t, start+mi) {
+			switch st.check(m) {
 			case -1:
 				return -1
 			case 0:
 				flush = true
-			default:
-				flush = false
 			}
 		}
 		if flush {
-			skip()
+			// What use and indirect return depends on the flags.
+			if m.Type == rules.Use || m.Type == rules.Indirect {
+				skip()
+			} else {
+				miss()
+			}
 			continue
 		}
 
@@ -211,7 +238,7 @@ func (st *state) match(t *table, start, n int, b *buffer, o uint64, mode rules.F
 			return e
 		}
 
-		if m.Desc[0] != 0 {
+		if m.Desc != "" {
 			*found = true
 			if show {
 				*returnval = 1
@@ -232,9 +259,9 @@ func (st *state) match(t *table, start, n int, b *buffer, o uint64, mode rules.F
 		contLevel++
 		st.checkMem(contLevel)
 
-		for mi+1 < n && t.entries[start+mi+1].ContLevel != 0 {
+		for mi+1 < len(g) {
 			mi++
-			m = &t.entries[start+mi]
+			m = &g[mi]
 			st.line = m.Lineno
 			if contLevel < int(m.ContLevel) {
 				continue
@@ -249,7 +276,7 @@ func (st *state) match(t *table, start, n int, b *buffer, o uint64, mode rules.F
 				}
 				// goto flush of the C code: skip the rest of the rule.
 				skip()
-				goto next
+				continue rules
 			}
 			if m.Flag&rules.FlagOffAdd != 0 {
 				if contLevel == 0 {
@@ -259,7 +286,7 @@ func (st *state) match(t *table, start, n int, b *buffer, o uint64, mode rules.F
 			}
 
 			flush = false
-			switch st.mget(t, start+mi, b, &bb, o, contLevel, mode, text, flip, ic, nc, mv, returnval, found) {
+			switch st.mget(m, b, &bb, o, contLevel, mode, text, flip, ic, nc, mv, returnval, found) {
 			case -1:
 				return -1
 			case 0:
@@ -276,7 +303,7 @@ func (st *state) match(t *table, start, n int, b *buffer, o uint64, mode rules.F
 
 			r := 1
 			if !flush {
-				r = st.check(t, start+mi)
+				r = st.check(m)
 			}
 			switch r {
 			case -1:
@@ -303,10 +330,10 @@ func (st *state) match(t *table, start, n int, b *buffer, o uint64, mode rules.F
 					mv.firstline = false
 					return e
 				}
-				if m.Desc[0] != 0 {
+				if m.Desc != "" {
 					*found = true
 				}
-				if show && m.Desc[0] != 0 {
+				if show && m.Desc != "" {
 					*returnval = 1
 					if !mv.printed {
 						mv.printed = true
@@ -341,9 +368,7 @@ func (st *state) match(t *table, start, n int, b *buffer, o uint64, mode rules.F
 			mv.firstline = false
 		}
 		contLevel = 0
-	next:
 	}
-	return *returnval
 }
 
 // checkMem is file_check_mem: it makes room for the level and clears its
@@ -357,7 +382,7 @@ func (st *state) checkMem(level int) {
 
 // setOffset is msetoffset: it sets the offset of m, and the buffer bb that
 // m reads. It returns false when m cannot be read.
-func (st *state) setOffset(m *rules.Entry, bb, b *buffer, o uint64, contLevel int) bool {
+func (st *state) setOffset(m *rules.Rule, bb, b *buffer, o uint64, contLevel int) bool {
 	if m.Flag&rules.FlagOffNegative != 0 && !(contLevel > 0 && m.Flag&(rules.FlagOffAdd|rules.FlagIndirOffAdd) != 0) {
 		if !b.fill() {
 			return false
@@ -488,7 +513,7 @@ func cvtID3(v uint32) uint32 {
 
 // mcopy is mcopy: it copies the bytes of a value at offset into the value,
 // or points the search at them.
-func (st *state) mcopy(typ rules.Type, indir bool, s []byte, offset, nbytes uint32, m *rules.Entry) {
+func (st *state) mcopy(typ rules.Type, indir bool, s []byte, offset, nbytes uint32, m *rules.Rule) {
 	size := uint32(len(st.val))
 	if !indir {
 		switch typ {
@@ -608,7 +633,7 @@ func (st *state) mcopy(typ rules.Type, indir bool, s []byte, offset, nbytes uint
 
 // doOps is do_ops: it applies the operator of an indirect offset. It
 // returns false when the offset overflows.
-func doOps(m *rules.Entry, lhs, off int64) (uint32, bool) {
+func doOps(m *rules.Rule, lhs, off int64) (uint32, bool) {
 	const uintMax, intMin = 1<<32 - 1, -1 << 31
 	if lhs >= uintMax || lhs <= intMin || off >= uintMax || off <= intMin {
 		return 0, false
@@ -672,12 +697,11 @@ func strtoull8(s []byte) uint64 {
 	return n
 }
 
-// mget is mget: it reads the value of entry idx of t, after its indirect
+// mget is mget: it reads the value of m, after its indirect
 // offset, and runs indirect and use. It returns -1 on an error, 0 when the
 // value cannot be read, and 1 when it was read.
-func (st *state) mget(t *table, idx int, b, bb *buffer, o uint64, contLevel int, mode rules.Flag, text, flip bool,
+func (st *state) mget(m *rules.Rule, b, bb *buffer, o uint64, contLevel int, mode rules.Flag, text, flip bool,
 	ic, nc *uint16, mv *matchVars, returnval *int, found *bool) int {
-	m := &t.entries[idx]
 	offset := st.offset
 	s := bb.data
 	nbytes := len(s)
@@ -881,8 +905,7 @@ func (st *state) mget(t *table, idx int, b, bb *buffer, o uint64, contLevel int,
 			return -1
 		}
 		pb := st.push()
-		set := st.e.sets[0]
-		rv := st.match(set, 0, len(set.entries), sbb, 0, rules.FlagBinTest, text, false, ic, nc, mv, nil, nil)
+		rv := st.match(st.pass(sbb, rules.FlagBinTest, text), sbb, 0, rules.FlagBinTest, text, false, ic, nc, mv, nil, nil)
 		inner, ok := st.pop(pb)
 		if !ok {
 			return -1
@@ -891,7 +914,7 @@ func (st *state) mget(t *table, idx int, b, bb *buffer, o uint64, contLevel int,
 		// this entry.
 		if rv == 1 {
 			if st.flags&NoDesc == 0 {
-				if st.cprintf(st.format(cstr(m.Desc[:]), "%u", 1988), cint(uint64(offset))) == -1 {
+				if st.cprintf(st.format([]byte(m.Desc), "%u", 1988), cint(uint64(offset))) == -1 {
 					return -1
 				}
 			}
@@ -904,12 +927,9 @@ func (st *state) mget(t *table, idx int, b, bb *buffer, o uint64, contLevel int,
 		if uint64(nbytes) < uint64(offset) {
 			return 0
 		}
-		name := cstr(m.Value[:])
-		if len(name) > 0 && name[0] == '^' {
-			name = name[1:]
-			flip = !flip
-		}
-		ref, ok := st.e.names[string(name)]
+		name, big := strings.CutPrefix(m.Value, "^")
+		flip = flip != big
+		rule, ok := st.e.names[name]
 		if !ok {
 			st.errorf("cannot find entry `%s'", name)
 			return -1
@@ -924,7 +944,7 @@ func (st *state) mget(t *table, idx int, b, bb *buffer, o uint64, contLevel int,
 		nfound := false
 		*nc++
 		eoffset := st.eoffset
-		rv := st.match(st.e.sets[1], ref.start, ref.n, b, uint64(offset)+o, mode, text, flip, ic, nc, mv, returnval, &nfound)
+		rv := st.match(&pass{rules: rule, upto: 1, kept: oneRule}, b, uint64(offset)+o, mode, text, flip, ic, nc, mv, returnval, &nfound)
 		if nfound {
 			st.val.setQ(1)
 		} else {
@@ -949,7 +969,7 @@ func (st *state) mget(t *table, idx int, b, bb *buffer, o uint64, contLevel int,
 		if st.flags&NoDesc != 0 {
 			return 1
 		}
-		st.printf("%s", m.DescString())
+		st.printf("%s", m.Desc)
 		return 1
 	}
 	if !st.convert(m, flip) {
@@ -960,7 +980,7 @@ func (st *state) mget(t *table, idx int, b, bb *buffer, o uint64, contLevel int,
 
 // cvtNum is DO_CVT of softmagic.c: the mask operation of m on v, an integer
 // of bits bits. It returns false on a division by zero or an overflow.
-func cvtNum(m *rules.Entry, v uint64, bits int) (uint64, bool) {
+func cvtNum(m *rules.Rule, v uint64, bits int) (uint64, bool) {
 	mask := m.Mask
 	signed := m.Flag&rules.FlagUnsigned == 0
 	trunc := func(x uint64) uint64 {
@@ -1013,17 +1033,18 @@ func cvtNum(m *rules.Entry, v uint64, bits int) (uint64, bool) {
 	return trunc(v), true
 }
 
-// cvtFloat is DO_CVT2: the mask operation of m on a float.
-func cvtFloat(m *rules.Entry, v float64, single bool) (float64, bool) {
+// cvtFloat is DO_CVT2: the mask operation of m on a float. The mask is an
+// unsigned number, so the mask of "float+-1" is a large positive one.
+func cvtFloat(m *rules.Rule, v float64, single bool) (float64, bool) {
 	mask := m.Mask
 	if mask == 0 {
 		return v, true
 	}
 	var x float64
 	if single {
-		x = float64(float32(int64(mask)))
+		x = float64(float32(mask))
 	} else {
-		x = float64(int64(mask))
+		x = float64(mask)
 	}
 	switch m.MaskOp & rules.OpMask {
 	case rules.OpAdd:
@@ -1046,7 +1067,7 @@ func cvtFloat(m *rules.Entry, v float64, single bool) (float64, bool) {
 
 // convert is mconvert: it puts the value in the byte order of the machine,
 // and applies the mask.
-func (st *state) convert(m *rules.Entry, flip bool) bool {
+func (st *state) convert(m *rules.Rule, flip bool) bool {
 	p := &st.val
 	num := func(bits int, v uint64, set func(uint64)) bool {
 		r, ok := cvtNum(m, v, bits)
@@ -1146,7 +1167,7 @@ func (st *state) convert(m *rules.Entry, flip bool) bool {
 
 // pstringLengthSize is file_pstring_length_size: the size of the length of
 // a Pascal string, or 0 when the rule is bad.
-func pstringLengthSize(m *rules.Entry) int {
+func pstringLengthSize(m *rules.Rule) int {
 	switch m.StrFlags() & (rules.PString1LE | rules.PString2LE | rules.PString2BE | rules.PString4LE | rules.PString4BE) {
 	case rules.PString1LE:
 		return 1
@@ -1160,7 +1181,7 @@ func pstringLengthSize(m *rules.Entry) int {
 
 // pstringLength is file_pstring_get_length: the length of the Pascal
 // string at the start of s.
-func pstringLength(m *rules.Entry, s []byte) (uint64, bool) {
+func pstringLength(m *rules.Rule, s []byte) (uint64, bool) {
 	var l uint64
 	switch m.StrFlags() & (rules.PString1LE | rules.PString2LE | rules.PString2BE | rules.PString4LE | rules.PString4BE) {
 	case rules.PString1LE:
@@ -1179,13 +1200,15 @@ func pstringLength(m *rules.Entry, s []byte) (uint64, bool) {
 	if m.StrFlags()&rules.PStringLengthIncludesItself != 0 {
 		l -= uint64(pstringLengthSize(m))
 	}
-	return l, true
+	// A length that is one less than its own size gives -1, which is
+	// FILE_BADSIZE of libmagic. A smaller one counts as a long string.
+	return l, l != math.MaxUint64
 }
 
 // strncmp is file_strncmp: it compares the len bytes of a, the value of a
 // rule, with b, the data, under the string flags. It reads b as far as
 // maxlen when the flags compact white space. A read past b gives 0.
-func strncmp(a, b []byte, length, maxlen int, flags uint32) uint64 {
+func strncmp(a string, b []byte, length, maxlen int, flags uint32) uint64 {
 	ws := flags & (rules.StrCompactWhitespace | rules.StrCompactOptionalWhitespace)
 	eb := length
 	if ws != 0 {
@@ -1254,8 +1277,22 @@ func strncmp(a, b []byte, length, maxlen int, flags uint32) uint64 {
 	return uint64(int64(v))
 }
 
+// indexByte returns the index of the first c in s, or -1. With fold, c is an
+// ASCII letter, and the other case counts too.
+func indexByte(s []byte, c byte, fold bool) int {
+	if !fold {
+		return bytes.IndexByte(s, c)
+	}
+	for i, b := range s {
+		if b|0x20 == c|0x20 {
+			return i
+		}
+	}
+	return -1
+}
+
 // signExtend is file_signextend: v as the type of m reads it.
-func signExtend(m *rules.Entry, v uint64) uint64 {
+func signExtend(m *rules.Rule, v uint64) uint64 {
 	if m.Flag&rules.FlagUnsigned != 0 {
 		return v
 	}
@@ -1282,11 +1319,10 @@ func signExtend(m *rules.Entry, v uint64) uint64 {
 	return math.MaxUint64
 }
 
-// check is magiccheck: whether the value that mget read matches entry idx
-// of t. It returns -1 on an error.
-func (st *state) check(t *table, idx int) int {
-	m := &t.entries[idx]
-	l := entryQ(&m.Value)
+// check is magiccheck: whether the value that mget read matches m. It
+// returns -1 on an error.
+func (st *state) check(m *rules.Rule) int {
+	l := m.Num
 	var v uint64
 	p := &st.val
 
@@ -1304,25 +1340,25 @@ func (st *state) check(t *table, idx int) int {
 		rules.LEQWDate, rules.Offset:
 		v = p.q()
 	case rules.Float, rules.BEFloat, rules.LEFloat:
-		fl := float64(math.Float32frombits(le.Uint32(m.Value[:])))
-		return floatRel(st, m, float64(p.f()), fl)
+		fl := float64(math.Float32frombits(uint32(m.Num)))
+		return floatRel(st, m, "float", float64(p.f()), fl)
 	case rules.Double, rules.BEDouble, rules.LEDouble:
-		dl := math.Float64frombits(le.Uint64(m.Value[:]))
-		return floatRel(st, m, p.d(), dl)
+		dl := math.Float64frombits(m.Num)
+		return floatRel(st, m, "double", p.d(), dl)
 	case rules.Default, rules.Clear:
 		l, v = 0, 0
 	case rules.String, rules.PString, rules.Octal:
 		l = 0
-		v = strncmp(m.Value[:], p[:], int(m.Vallen), len(p), m.StrFlags())
+		v = strncmp(m.Value, p[:], int(m.Vallen), len(p), m.StrFlags())
 	case rules.BEString16, rules.LEString16:
 		l = 0
 		// file_strncmp16 ignores the flags.
-		v = strncmp(m.Value[:], p[:], int(m.Vallen), len(p), 0)
+		v = strncmp(m.Value, p[:], int(m.Vallen), len(p), 0)
 	case rules.Search:
 		if st.search.null {
 			return 0
 		}
-		slen := min(int(m.Vallen), len(m.Value))
+		slen := len(m.Value)
 		l, v = 0, 0
 		s := st.search.s
 		sLen := st.search.sLen
@@ -1331,7 +1367,7 @@ func (st *state) check(t *table, idx int) int {
 			if m.StrRange() == 0 || sLen < idx {
 				idx = sLen
 			}
-			found := bytes.Index(s[:idx], m.Value[:slen])
+			found := bytes.Index(s[:idx], []byte(m.Value))
 			if found < 0 {
 				v = 1
 				break
@@ -1340,12 +1376,34 @@ func (st *state) check(t *table, idx int) int {
 			st.search.rmLen = sLen - uint64(found)
 			break
 		}
+		// A match starts with the first byte of the value, or its other case
+		// when the flags fold it, so the search skips to the next such byte.
+		// The relations = and ! read only whether v is 0. For another
+		// relation, the last compare gives the value of v.
+		var c byte
+		fold, skip := false, false
+		if slen > 0 && (m.Reln == '=' || m.Reln == '!') {
+			c = m.Value[0]
+			fold = isAlpha(c) && m.StrFlags()&(rules.StrIgnoreLowercase|rules.StrIgnoreUppercase) != 0
+			skip = !isSpace(c)
+		}
 		for idx := uint64(0); m.StrRange() == 0 || idx < uint64(m.StrRange()); idx++ {
+			if skip && idx < sLen {
+				n := indexByte(s[idx:sLen], c, fold)
+				if n < 0 {
+					v = 1
+					break
+				}
+				if idx += uint64(n); m.StrRange() != 0 && idx >= uint64(m.StrRange()) {
+					v = 1
+					break
+				}
+			}
 			if uint64(slen)+idx > sLen {
 				v = 1
 				break
 			}
-			v = strncmp(m.Value[:], s[idx:], slen, int(sLen-idx), m.StrFlags())
+			v = strncmp(m.Value, s[idx:], slen, int(sLen-idx), m.StrFlags())
 			if v == 0 {
 				st.search.offset += idx
 				st.search.rmLen = sLen - idx
@@ -1356,7 +1414,7 @@ func (st *state) check(t *table, idx int) int {
 		if st.search.null {
 			return 0
 		}
-		rx, err := t.regex(idx)
+		rx, err := st.e.compiled(m)
 		if err != nil {
 			st.errorAt(m.Lineno, err.Error())
 			return -1
@@ -1395,7 +1453,7 @@ func (st *state) check(t *table, idx int) int {
 		return r
 	case rules.BEGUID, rules.LEGUID, rules.GUID:
 		l = 0
-		v = uint64(int64(bytes.Compare(m.Value[:16], p[:16])))
+		v = uint64(int64(strings.Compare(m.Value, string(p[:16]))))
 	default:
 		st.magErr("invalid type %d in magiccheck()", m.Type)
 		return -1
@@ -1437,8 +1495,8 @@ func (st *state) check(t *table, idx int) int {
 }
 
 // floatRel is the relation of a float or a double, with the rules of IEEE
-// for a NaN.
-func floatRel(st *state, m *rules.Entry, v, l float64) int {
+// for a NaN. name is "float" or "double", for the error.
+func floatRel(st *state, m *rules.Rule, name string, v, l float64) int {
 	unordered := math.IsNaN(v) || math.IsNaN(l)
 	var matched bool
 	switch m.Reln {
@@ -1453,7 +1511,7 @@ func floatRel(st *state, m *rules.Entry, v, l float64) int {
 	case '<':
 		matched = !unordered && v < l
 	default:
-		st.magErr("cannot happen with float: invalid relation `%c'", m.Reln)
+		st.magErr("cannot happen with %s: invalid relation `%c'", name, m.Reln)
 		return -1
 	}
 	if matched {
@@ -1465,7 +1523,7 @@ func floatRel(st *state, m *rules.Entry, v, l float64) int {
 // moffset is moffset: the offset after the value of m, which the next level
 // of continuation reads relative to. It returns -1 or 0 when the offset is
 // out of the nbytes of the buffer, and 1 when it set *op.
-func (st *state) moffset(m *rules.Entry, nbytes int, offset uint64, op *int32) int {
+func (st *state) moffset(m *rules.Rule, nbytes int, offset uint64, op *int32) int {
 	var o int32
 	p := &st.val
 	switch m.Type {
@@ -1485,7 +1543,7 @@ func (st *state) moffset(m *rules.Entry, nbytes int, offset uint64, op *int32) i
 		if m.Reln == '=' || m.Reln == '!' {
 			o = int32(st.offset + uint32(m.Vallen))
 		} else {
-			if m.Value[0] == 0 {
+			if at(m.Value, 0) == 0 {
 				s := p.str()
 				if i := bytes.IndexAny(s, "\r\n"); i >= 0 {
 					p[i] = 0
@@ -1535,29 +1593,29 @@ func (st *state) moffset(m *rules.Entry, nbytes int, offset uint64, op *int32) i
 // annotate is handle_annotation: it prints the Apple type, the extension or
 // the MIME type of m when the flags ask for one. It returns 1 when it
 // printed, and 0 when there was nothing to print.
-func (st *state) annotate(m *rules.Entry, firstline bool) int {
-	if st.flags&Apple != 0 && m.Apple[0] != 0 {
+func (st *state) annotate(m *rules.Rule, firstline bool) int {
+	if st.flags&Apple != 0 && m.Apple != "" {
 		if !firstline && st.flags&Continue == 0 {
 			return 1
 		}
 		st.printSep(firstline)
-		st.printf("%s", cstr(m.Apple[:8]))
+		st.printf("%s", m.Apple)
 		return 1
 	}
-	if st.flags&Extension != 0 && m.Ext[0] != 0 {
+	if st.flags&Extension != 0 && m.Ext != "" {
 		if !firstline && st.flags&Continue == 0 {
 			return 1
 		}
 		st.printSep(firstline)
-		st.printf("%s", cstr(m.Ext[:]))
+		st.printf("%s", m.Ext)
 		return 1
 	}
-	if st.flags&MimeType != 0 && m.MIME[0] != 0 {
+	if st.flags&MimeType != 0 && m.MIME != "" {
 		if !firstline && st.flags&Continue == 0 {
 			return 1
 		}
 		st.printSep(firstline)
-		mime := cstr(m.MIME[:])
+		mime := []byte(m.MIME)
 		if x, ok := st.varexpand(mime, 1024); ok {
 			mime = x
 		}

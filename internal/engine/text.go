@@ -70,6 +70,22 @@ type encodingResult struct {
 	codeMime string // the name of the encoding, for MIME
 	typ      string // "text" or "binary"
 	ubuf     []rune // the characters, decoded
+
+	data []byte // the data
+	utf8 []byte // ubuf as UTF-8, or nil before ascmagic needs it
+}
+
+// encoding is encoding, once for each data of a detection.
+func (st *state) encoding(buf []byte) *encodingResult {
+	for _, r := range st.shared.texts {
+		if same(r.data, buf) {
+			return r
+		}
+	}
+	r := encoding(buf)
+	r.data = buf
+	st.shared.texts = append(st.shared.texts, &r)
+	return &r
 }
 
 // encoding is file_encoding of encoding.c. It looks at the first
@@ -354,6 +370,9 @@ const maxLineLen = 300
 // but at least 1.
 func trimNULs(buf []byte) int {
 	n := len(buf)
+	for n > 8 && le.Uint64(buf[n-8:]) == 0 {
+		n -= 8
+	}
 	for n > 1 && buf[n-1] == 0 {
 		n--
 	}
@@ -369,15 +388,16 @@ func (st *state) ascmagic(b *buffer, text bool) int {
 		n++
 	}
 	bb := &buffer{data: b.data[:n], file: b.file}
-	enc := encoding(bb.data)
+	enc := st.encoding(bb.data)
 	if !enc.text {
 		return 0
 	}
-	return st.ascmagicWithEncoding(bb, enc.ubuf, enc.code, enc.typ, text)
+	return st.ascmagicWithEncoding(bb, enc, text)
 }
 
 // ascmagicWithEncoding is file_ascmagic_with_encoding.
-func (st *state) ascmagicWithEncoding(b *buffer, ubuf []rune, code, typ string, text bool) int {
+func (st *state) ascmagicWithEncoding(b *buffer, enc *encodingResult, text bool) int {
+	ubuf := enc.ubuf
 	nbytes := trimNULs(b.data)
 	if nbytes <= 1 {
 		return 0
@@ -385,11 +405,13 @@ func (st *state) ascmagicWithEncoding(b *buffer, ubuf []rune, code, typ string, 
 	needSep := false
 	if len(ubuf) > 0 && st.flags&NoCheckSoft == 0 {
 		// Run the rules for text on the text as UTF-8.
-		u, ok := encodeUTF8(ubuf)
-		if !ok {
+		if enc.utf8 == nil {
+			enc.utf8 = encodeUTF8(ubuf)
+		}
+		if enc.utf8 == nil {
 			return 0
 		}
-		bb := &buffer{data: u, file: b.file}
+		bb := &buffer{data: enc.utf8, file: b.file}
 		rv := st.softmagic(bb, rules.FlagTextTest, text)
 		if rv == 0 {
 			rv = -1
@@ -405,6 +427,25 @@ func (st *state) ascmagicWithEncoding(b *buffer, ubuf []rune, code, typ string, 
 	}
 	if st.flags&(Apple|Extension) != 0 {
 		return 0
+	}
+
+	if enc.typ == "binary" {
+		return 0
+	}
+	printed := len(st.out)
+	if st.flags&Mime != 0 {
+		if st.flags&MimeType != 0 {
+			if printed != 0 {
+				if st.flags&Continue == 0 {
+					return 1
+				}
+				if needSep {
+					st.printf(separator)
+				}
+			}
+			st.printf("text/plain")
+		}
+		return 1
 	}
 
 	var nCRLF, nLF, nCR, nNEL, longLines int
@@ -444,24 +485,6 @@ func (st *state) ascmagicWithEncoding(b *buffer, ubuf []rune, code, typ string, 
 	if seenCR && nCR == 0 && nCRLF == 0 {
 		nCR++
 	}
-	if typ == "binary" {
-		return 0
-	}
-	printed := len(st.out)
-	if st.flags&Mime != 0 {
-		if st.flags&MimeType != 0 {
-			if printed != 0 {
-				if st.flags&Continue == 0 {
-					return 1
-				}
-				if needSep {
-					st.printf(separator)
-				}
-			}
-			st.printf("text/plain")
-		}
-		return 1
-	}
 
 	executable := false
 	if printed != 0 {
@@ -473,8 +496,8 @@ func (st *state) ascmagicWithEncoding(b *buffer, ubuf []rune, code, typ string, 
 			st.printf(", ")
 		}
 	}
-	st.printf("%s", code)
-	st.printf(" %s", typ)
+	st.printf("%s", enc.code)
+	st.printf(" %s", enc.typ)
 	if executable {
 		st.printf(" executable")
 	}
@@ -531,8 +554,8 @@ func (st *state) replaceSuffix(suffix, rep string) bool {
 }
 
 // encodeUTF8 is encode_utf8 of ascmagic.c, which writes forms of up to six
-// bytes.
-func encodeUTF8(ubuf []rune) ([]byte, bool) {
+// bytes. It returns nil for a character that has no form.
+func encodeUTF8(ubuf []rune) []byte {
 	out := make([]byte, 0, len(ubuf))
 	for _, r := range ubuf {
 		u := uint32(r)
@@ -550,8 +573,8 @@ func encodeUTF8(ubuf []rune) ([]byte, bool) {
 		case u <= 0x7fffffff:
 			out = append(out, byte(u>>30)+0xfc, byte(u>>24&0x3f)+0x80, byte(u>>18&0x3f)+0x80, byte(u>>12&0x3f)+0x80, byte(u>>6&0x3f)+0x80, byte(u&0x3f)+0x80)
 		default:
-			return nil, false
+			return nil
 		}
 	}
-	return out, true
+	return out
 }

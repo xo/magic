@@ -81,6 +81,9 @@ func (e *Engine) FileContext(ctx context.Context, path string, c Call) (string, 
 	case 1:
 		return st.result(1)
 	}
+	if b := st.shared.buf; b != nil {
+		return st.whole(b)
+	}
 	f, err := st.fsys.Open(path)
 	if err != nil {
 		if fi, serr := st.fsys.Stat(path); serr == nil && !st.unreadable(path, fi) {
@@ -88,8 +91,12 @@ func (e *Engine) FileContext(ctx context.Context, path string, c Call) (string, 
 		}
 		return st.result(1)
 	}
-	// The file is only read, so an error of Close changes nothing.
-	defer func() { _ = f.Close() }()
+	defer func() {
+		if f != nil {
+			// The file is only read, so an error of Close changes nothing.
+			_ = f.Close()
+		}
+	}()
 	fi, err := f.Stat()
 	if err != nil {
 		return st.result(1)
@@ -101,7 +108,7 @@ func (e *Engine) FileContext(ctx context.Context, path string, c Call) (string, 
 	if fi.Mode().IsRegular() {
 		size = min(fi.Size(), size)
 	}
-	data := make([]byte, size)
+	data := st.newBuffer(int(size))
 	n, err := io.ReadFull(f, data)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
 		st.errorf("cannot read `%s' (%s)", path, strerror(err))
@@ -119,12 +126,18 @@ func (e *Engine) FileContext(ctx context.Context, path string, c Call) (string, 
 		info.tail = data
 	case info.r != nil:
 		tl := min(fi.Size(), int64(st.bytesMax))
-		info.tail = make([]byte, tl)
+		info.tail = st.newBuffer(int(tl))
 		if _, err := info.r.ReadAt(info.tail, fi.Size()-tl); err != nil {
 			info.tail = nil
 		}
 	}
-	return st.result(st.buffer(&buffer{data: data, file: info, mode: statMode(fi.Mode())}, n))
+	b := &buffer{data: data, file: info, mode: statMode(fi.Mode())}
+	if c.Shared == nil || !info.regular {
+		return st.result(st.buffer(b, n))
+	}
+	// The other calls read the same file, and not a file that changed.
+	st.shared.f, f = f, nil
+	return st.whole(b)
 }
 
 // pipeBuf is PIPE_BUF of Linux: file_or_fd stops reading a pipe after a

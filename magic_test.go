@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -30,6 +31,23 @@ func TestMime(t *testing.T) {
 				t.Errorf("expected %q, got: %q", test.exp, r.MIME)
 			}
 		})
+	}
+}
+
+// TestMimeCases makes sure that no two cases of mimeTests have the same name
+// or the same input.
+func TestMimeCases(t *testing.T) {
+	t.Parallel()
+	names, inputs := map[string]bool{}, map[string]string{}
+	for _, test := range mimeTests() {
+		if names[test.name] {
+			t.Errorf("expected one case with the name %q, got more", test.name)
+		}
+		names[test.name] = true
+		if other, ok := inputs[test.s]; ok {
+			t.Errorf("expected another input for %q, got the one of %q", test.name, other)
+		}
+		inputs[test.s] = test.name
 	}
 }
 
@@ -240,6 +258,7 @@ func TestLimitZero(t *testing.T) {
 }
 
 // TestConcurrent detects from many goroutines at once, which -race checks.
+// The detections of readers use the buffers of one another.
 func TestConcurrent(t *testing.T) {
 	t.Parallel()
 	tests := mimeTests()
@@ -254,6 +273,15 @@ func TestConcurrent(t *testing.T) {
 				}
 				if r.MIME != tests[j].exp {
 					t.Errorf("%s: expected %q, got: %q", tests[j].name, tests[j].exp, r.MIME)
+				}
+				r2, err := DetectReader(context.Background(), strings.NewReader(tests[j].s))
+				if err != nil || !reflect.DeepEqual(r2, r) {
+					t.Errorf("%s: expected %+v, got: %+v, %v", tests[j].name, r, r2, err)
+				}
+				s := strings.NewReader(tests[j].s)
+				r3, err := DetectReaderAt(context.Background(), s, s.Size())
+				if err != nil || r3.MIME != r.MIME {
+					t.Errorf("%s: expected %q, got: %q, %v", tests[j].name, r.MIME, r3.MIME, err)
 				}
 			}
 		})
@@ -409,7 +437,7 @@ a,"b`,
 		{"kml 2.2", `<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2">`, "text/xml"},
 		{"kml 2.0", `<?xml version="1.0"?><kml xmlns="http://earth.google.com/kml/2.0">`, "text/xml"},
 		{"kml 2.1", `<?xml version="1.0"?><kml xmlns="http://earth.google.com/kml/2.1">`, "text/xml"},
-		{"kml 2.2", `<?xml version="1.0"?><kml xmlns="http://earth.google.com/kml/2.2">`, "text/xml"},
+		{"kml 2.2 of google", `<?xml version="1.0"?><kml xmlns="http://earth.google.com/kml/2.2">`, "text/xml"},
 		{"kmz", "\x50\x4b\x03\x04\x14\x00\x00\x00\x08\x00\xe6\x6c\x04\x5b\xfd\xf4\xf2\x45\x41\x00\x00\x00\x43\x00\x00\x00\x07\x00\x1c\x00doc.kml", "application/vnd.google-earth.kmz"},
 		{"lit", "ITOLITLS", "text/plain"},
 		{"lotus1", "\x00\x00\x02\x00456\x00" + offset(13, ""), "application/vnd.lotus-1-2-3"},
@@ -452,8 +480,8 @@ a,"b`,
 		{"odp", "PK\x03\x04\x14\x00\x00\x08\x00\x00\xbdX\xa8N3&\xac\xa8/\x00\x00\x00/\x00\x00\x00\x08\x00\x00\x00mimetypeapplication/vnd.oasis.opendocument.presentation", "application/vnd.oasis.opendocument.presentation"},
 		{"ods", "PK\x03\x04\x14\x00\x00\x08\x00\x00\x14V\xa8N\x85l9\x8a.\x00\x00\x00.\x00\x00\x00\x08\x00\x00\x00mimetypeapplication/vnd.oasis.opendocument.spreadsheet", "application/vnd.oasis.opendocument.spreadsheet"},
 		{"odt", "PK\x03\x04\x14\x00\x00\x08\x00\x00\xbbP\xa8N\x5e\xc62\n'\x00\x00\x00'\x00\x00\x00\x08\x00\x00\x00mimetypeapplication/vnd.oasis.opendocument.text", "application/vnd.oasis.opendocument.text"},
-		{"ogg", "OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\xce\xc6AI\x00\x00\x00\x00py\xf3\x3d\x01\x1e\x01vorbis\x00\x00", "audio/ogg"},
-		{"ogg", "OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x80\xbc\x81_\x00\x00\x00\x00\xd0\xfbP\x84\x01@fishead\x00\x03", "video/ogg"},
+		{"ogg vorbis", "OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\xce\xc6AI\x00\x00\x00\x00py\xf3\x3d\x01\x1e\x01vorbis\x00\x00", "audio/ogg"},
+		{"ogg fishead", "OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x80\xbc\x81_\x00\x00\x00\x00\xd0\xfbP\x84\x01@fishead\x00\x03", "video/ogg"},
 		{"ogg spx oga", "OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\xc7w\xaa\x15\x00\x00\x00\x00V&\x88\x89\x01PSpeex   1", "audio/ogg"},
 		{"one", "\xe4\x52\x5c\x7b\x8c\xd8\xa7\x4d\xae\xb1\x53\x78\xd0\x29\x96\xd3", "application/onenote"},
 		{"otf", "OTTO\x00", "application/vnd.ms-opentype"},
@@ -486,7 +514,6 @@ a,"b`,
 		{"rar", "Rar!\x1a\x07\x01\x00", "application/vnd.rar"},
 		{"rb", "#!/usr/local/bin/ruby\n", "text/x-ruby"},
 		{"rmvb", ".RMF", "text/troff"},
-		{"rpm", "\xed\xab\xee\xdb", "application/x-rpm"},
 		{"rss", "\x3c\x3f\x78\x6d\x6c\x20\x76\x65\x72\x73\x69\x6f\x6e\x3d\x22\x31\x2e\x30\x22\x20\x65\x6e\x63\x6f\x64\x69\x6e\x67\x3d\x22\x55\x54\x46\x2d\x38\x22\x3f\x3e\x0a\x3c\x72\x73\x73", "text/xml"},
 		{"rtf", "{\\rtf", "text/plain"},
 		{"sh", "#!/bin/sh\n", "text/x-shellscript"},
@@ -507,7 +534,12 @@ a,"b`,
 		},
 		{
 			"svg with comment prefix",
-			`<svg xmlns="http://www.w3.org/2000/svg"`,
+			"<!-- a comment -->\n<svg xmlns=\"http://www.w3.org/2000/svg\"",
+			"text/plain",
+		},
+		{
+			"svg xml header with comment",
+			"<?xml version=\"1.0\"?>\n<!-- a comment -->\n<svg xmlns=\"http://www.w3.org/2000/svg\"",
 			"image/svg+xml",
 		},
 

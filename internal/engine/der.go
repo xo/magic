@@ -99,7 +99,7 @@ func derGetLength(c []byte, p *uint64, l uint64) uint32 {
 }
 
 // derOffs is der_offs: the offset after the DER value at the search.
-func (st *state) derOffs(m *rules.Entry, nbytes int) int32 {
+func (st *state) derOffs(m *rules.Rule, nbytes int) int32 {
 	b := st.search.s
 	l := st.search.sLen
 	if l == 0 {
@@ -158,7 +158,7 @@ func derData(buf string, tag uint32, d []byte) string {
 
 // derCmp is der_cmp: whether the DER item at the search has the tag, the
 // length and the value that m names. It returns -1 at the end of the data.
-func (st *state) derCmp(m *rules.Entry) int {
+func (st *state) derCmp(m *rules.Rule) int {
 	b := st.search.s
 	l := st.search.sLen
 	var offs uint64
@@ -176,7 +176,7 @@ func (st *state) derCmp(m *rules.Entry) int {
 	} else {
 		name = fmt.Sprintf("%#x", tag)
 	}
-	s := string(cstr(m.Value[:]))
+	s := m.Value
 	if !strings.HasPrefix(s, name) {
 		return 0
 	}

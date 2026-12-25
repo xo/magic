@@ -80,7 +80,7 @@ func (st *state) buffer(b *buffer, nb int) int {
 	looksText := false
 	code := ""
 	if st.flags&NoCheckEncoding == 0 {
-		enc := encoding(b.data)
+		enc := st.encoding(b.data)
 		looksText, code, codeMime = enc.text, enc.code, enc.codeMime
 	}
 
@@ -226,8 +226,7 @@ func (st *state) softmagic(b *buffer, mode rules.Flag, text bool) int {
 	var ic, nc uint16
 	mv := matchVars{firstline: true}
 	rv := 0
-	t := st.e.sets[0]
-	ret := st.match(t, 0, len(t.entries), b, 0, mode, text, false, &ic, &nc, &mv, nil, nil)
+	ret := st.match(st.pass(b, mode, text), b, 0, mode, text, false, &ic, &nc, &mv, nil, nil)
 	switch ret {
 	case -1:
 		return -1

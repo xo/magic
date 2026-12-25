@@ -104,7 +104,7 @@ func trim(b []byte) []byte {
 }
 
 // TestTableMatchesTheCompiler holds D35. The table that the package embeds
-// must hold the same entries as the compiler gives from the rule files of the
+// must hold the same rules as the compiler gives from the rule files of the
 // oracle, so that the generated file is current.
 func TestTableMatchesTheCompiler(t *testing.T) {
 	want, err := rules.Compile(Fragments(t))
@@ -115,18 +115,52 @@ func TestTableMatchesTheCompiler(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
-	// The table leaves out the name that libmagic tucks after an empty
-	// description.
-	for s := range want.Sets {
-		for _, g := range want.Sets[s] {
-			for i := range g {
-				if g[i].Desc[0] == 0 {
-					clear(g[i].Desc[:])
+	if err := sameTable(want, got); err != nil {
+		t.Errorf("%v. Run go generate in internal/table", err)
+	}
+}
+
+// sameTable returns an error when got does not hold the rules of want.
+func sameTable(want *rules.Database, got *rules.Table) error {
+	regexes := 0
+	for s, set := range want.Sets {
+		if len(set) != len(got.Sets[s]) {
+			return fmt.Errorf("set %d: expected %d rules, got: %d", s, len(set), len(got.Sets[s]))
+		}
+		for i, g := range set {
+			if len(g) != len(got.Sets[s][i]) {
+				return fmt.Errorf("line %d: expected %d entries, got: %d", g[0].Lineno, len(g), len(got.Sets[s][i]))
+			}
+			for j := range g {
+				w := g[j].Rule()
+				if !holds(&g[j], &w) {
+					return fmt.Errorf("line %d: expected a rule that holds each byte of %+v, got: %+v", w.Lineno, g[j], w)
+				}
+				if w.Type == rules.Regex {
+					w.Num = uint64(regexes)
+					regexes++
+				}
+				if got.Sets[s][i][j] != w {
+					return fmt.Errorf("line %d: expected %+v, got: %+v", w.Lineno, w, got.Sets[s][i][j])
 				}
 			}
 		}
 	}
-	if !bytes.Equal(got.Encode(), want.Encode()) {
-		t.Errorf("the table differs from the compiled rules. Run go generate in internal/table")
+	if got.Regexes != regexes {
+		return fmt.Errorf("expected %d regular expressions, got: %d", regexes, got.Regexes)
 	}
+	return nil
+}
+
+// holds reports whether r holds the value and the texts of e, except the name
+// that libmagic tucks after an empty description.
+func holds(e *rules.Entry, r *rules.Rule) bool {
+	var value [128]byte
+	if r.Value == "" {
+		binary.LittleEndian.PutUint64(value[:], r.Num)
+	}
+	copy(value[:], r.Value)
+	text := func(b []byte) string { return string(bytes.TrimRight(b, "\x00")) }
+	return value == e.Value && (e.Desc[0] == 0 || text(e.Desc[:]) == r.Desc) &&
+		text(e.MIME[:]) == r.MIME && text(e.Apple[:]) == r.Apple && text(e.Ext[:]) == r.Ext
 }

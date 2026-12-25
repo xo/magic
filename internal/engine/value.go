@@ -67,4 +67,3 @@ func be64(b []byte) uint64      { return binary.BigEndian.Uint64(b) }
 func me32(b []byte) uint32 {
 	return uint32(b[1])<<24 | uint32(b[0])<<16 | uint32(b[3])<<8 | uint32(b[2])
 }
-func entryQ(v *[128]byte) uint64 { return le.Uint64(v[:]) }

@@ -107,7 +107,7 @@ func (r Result) String() string {
 }
 
 // load returns the engine with the compiled rules. It builds the engine
-// once, because the engine holds about 10 MB of rules and the regular
+// once, because the engine holds about 3 MB of rules and the regular
 // expressions that it compiles as it meets them. The engine is safe to share.
 var load = sync.OnceValues(func() (*engine.Engine, error) {
 	db, err := table.Load()
@@ -165,9 +165,13 @@ func DetectReader(ctx context.Context, r io.Reader, opts ...Option) (Result, err
 	if err != nil {
 		return Result{}, err
 	}
-	data, err := io.ReadAll(io.LimitReader(r, int64(o.limit())))
+	data, err := engine.ReadAll(r, o.limit())
 	if err != nil {
 		return Result{}, fmt.Errorf("magic: reading: %w", err)
+	}
+	if o.flags&engine.Compress == 0 {
+		// A decoder of the program can keep what it reads.
+		defer engine.Release(data)
 	}
 	return Detect(ctx, data, opts...)
 }
@@ -259,8 +263,9 @@ func wrap(err error) error {
 
 // detect runs the engine for each form of the result. libmagic finds each
 // form with a walk of its own, and so does the port, so that each form is
-// the one of libmagic (D46). With WithExtraRules, the rules of magic then
-// change the result, and read the start of the content with head (D67).
+// the one of libmagic (D46). The walks share what does not depend on the
+// form, such as the content of a file. With WithExtraRules, the rules of magic
+// then change the result, and read the start of the content with head (D67).
 //
 // A form that fails is "", and the other forms are still found, as each
 // call of libmagic fails on its own. detect returns the Result with a
@@ -278,6 +283,8 @@ func (o *options) detect(run func(engine.Call) (string, error), head func() ([]b
 		FormContentType: engine.Mime,
 	}
 	outs := make([][]string, len(flags))
+	shared := &engine.Shared{}
+	defer shared.Close()
 	failed := &DetectError{}
 	for k, f := range flags {
 		outs[k] = []string{""}
@@ -299,7 +306,7 @@ func (o *options) detect(run func(engine.Call) (string, error), head func() ([]b
 		if all {
 			f |= engine.Continue
 		}
-		out, err := run(engine.Call{Flags: f, Limit: o.engineLimit()})
+		out, err := run(engine.Call{Flags: f, Limit: o.engineLimit(), Shared: shared})
 		if err != nil {
 			err = wrap(err)
 			if errors.Is(err, ErrStopped) {

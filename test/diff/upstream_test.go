@@ -24,7 +24,7 @@ func TestPortPassesTheTestsOfFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
-	def := engine.New(db)
+	def := newEngine(t, db)
 	failed := 0
 	for _, c := range cases {
 		e := def
@@ -43,7 +43,7 @@ func TestPortPassesTheTestsOfFile(t *testing.T) {
 				failed++
 				continue
 			}
-			e = engine.New(db)
+			e = newEngine(t, db)
 		}
 		got, err := e.File(c.TestFile, engine.Flags(c.Flags))
 		if err != nil {
@@ -57,4 +57,14 @@ func TestPortPassesTheTestsOfFile(t *testing.T) {
 		}
 	}
 	t.Logf("%d of %d tests of file pass", len(cases)-failed, len(cases))
+}
+
+// newEngine returns the engine for db, as the table of the package gives it.
+func newEngine(t *testing.T, db *rules.Database) *engine.Engine {
+	t.Helper()
+	table, err := rules.UnmarshalTable(db.MarshalTable())
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	return engine.New(table)
 }

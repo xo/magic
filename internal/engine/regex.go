@@ -55,9 +55,11 @@
 package engine
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 	"unicode/utf8"
 )
@@ -76,6 +78,16 @@ import (
 // in the C locale folds only the ASCII letters.
 type regex struct {
 	re *regexp.Regexp
+	// need is a string that each match holds, or "". Most texts do not hold
+	// it, and a search for it takes far less time than the regular
+	// expression.
+	need string
+	// line is set when each match starts at the start of a line. re then
+	// matches only at the start of a text, and first holds the first byte
+	// of each match in UTF-8, unless a match can be empty. The bytes of
+	// most lines are not in it.
+	line, empty bool
+	first       byteSet
 }
 
 // errRegex is the error of a pattern that libmagic does not compile.
@@ -90,13 +102,112 @@ func compileRegex(pat []byte, icase bool) (*regex, error) {
 	if err != nil {
 		return nil, err
 	}
-	re, err := regexp.Compile(s)
+	t, err := syntax.Parse(s, syntax.Perl)
 	if err != nil {
 		return nil, fmt.Errorf("compiling %q as %q: %w", pat, s, err)
 	}
+	rx := &regex{need: required(t)}
+	if t.Op == syntax.OpConcat && t.Sub[0].Op == syntax.OpBeginLine {
+		rx.line = true
+		rx.empty = rx.first.addFirst(t)
+		s = `\A(?:` + s + `)`
+	}
 	// POSIX takes the longest of the matches that start first.
-	re.Longest()
-	return &regex{re: re}, nil
+	rx.re = regexp.MustCompile(s)
+	rx.re.Longest()
+	return rx, nil
+}
+
+// addFirst adds the bytes that can start a match of re in UTF-8 to s, and
+// reports whether re can match an empty text. It can add a byte too many.
+func (s *byteSet) addFirst(re *syntax.Regexp) bool {
+	add := func(lo, hi rune) {
+		s.addRange(byte(min(lo, utf8.RuneSelf)), byte(min(hi, utf8.RuneSelf-1)))
+		if hi >= utf8.RuneSelf {
+			// The characters 0x80 to 0xff start with one of two bytes.
+			s.addRange(0xc2, 0xc3)
+		}
+	}
+	switch re.Op {
+	case syntax.OpLiteral:
+		c := re.Rune[0]
+		add(c, c)
+		if re.Flags&syntax.FoldCase != 0 {
+			add(c|0x20, c|0x20)
+			add(c&^0x20, c&^0x20)
+		}
+		return false
+	case syntax.OpCharClass:
+		for i := 0; i < len(re.Rune); i += 2 {
+			add(re.Rune[i], re.Rune[i+1])
+		}
+		return false
+	case syntax.OpConcat:
+		for _, sub := range re.Sub {
+			if !s.addFirst(sub) {
+				return false
+			}
+		}
+		return true
+	case syntax.OpAlternate, syntax.OpCapture, syntax.OpPlus, syntax.OpStar, syntax.OpQuest, syntax.OpRepeat:
+		empty := re.Op == syntax.OpStar || re.Op == syntax.OpQuest || re.Op == syntax.OpRepeat && re.Min == 0
+		for _, sub := range re.Sub {
+			if s.addFirst(sub) {
+				empty = true
+			}
+		}
+		return empty
+	}
+	// A test that reads no character, or a form that the translator does not
+	// write.
+	return true
+}
+
+// required returns the longest string that each match of re holds, or "" if
+// it finds none.
+func required(re *syntax.Regexp) string {
+	s := ""
+	switch re.Op {
+	case syntax.OpLiteral:
+		if re.Flags&syntax.FoldCase == 0 {
+			s = string(re.Rune)
+		}
+	case syntax.OpConcat, syntax.OpCapture, syntax.OpPlus, syntax.OpRepeat:
+		if re.Op == syntax.OpRepeat && re.Min == 0 {
+			break
+		}
+		for _, sub := range re.Sub {
+			if t := required(sub); len(t) > len(s) {
+				s = t
+			}
+		}
+	}
+	return s
+}
+
+// index returns the start and the end of the first match in text, which holds
+// one character for each byte, or nil.
+func (r *regex) index(text []byte) []int {
+	if !bytes.Contains(text, []byte(r.need)) {
+		return nil
+	}
+	if !r.line {
+		return r.re.FindIndex(text)
+	}
+	for p := 0; ; {
+		if r.empty || p < len(text) && r.first.has(text[p]) {
+			// A slice from the start of a line gives the same matches,
+			// because a newline is not a character of a word.
+			if loc := r.re.FindIndex(text[p:]); loc != nil {
+				return []int{p + loc[0], p + loc[1]}
+			}
+		}
+		n := bytes.IndexByte(text[p:], '\n')
+		if n < 0 {
+			return nil
+		}
+		p += n + 1
+	}
 }
 
 // checkRegex is check_regex of funcs.c. libmagic refuses a pattern with two
@@ -429,7 +540,7 @@ func (r *regex) find(text []byte) (int, int, bool) {
 		}
 	}
 	if ascii {
-		loc := r.re.FindIndex(text)
+		loc := r.index(text)
 		if loc == nil {
 			return 0, 0, false
 		}
@@ -441,7 +552,7 @@ func (r *regex) find(text []byte) (int, int, bool) {
 	for _, c := range text {
 		u = utf8.AppendRune(u, rune(c))
 	}
-	loc := r.re.FindIndex(u)
+	loc := r.index(u)
 	if loc == nil {
 		return 0, 0, false
 	}

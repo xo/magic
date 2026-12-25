@@ -3,9 +3,11 @@ package engine
 import (
 	"math/rand/v2"
 	"regexp"
+	"regexp/syntax"
 	"testing"
 
 	"github.com/xo/magic/internal/rules"
+	embedded "github.com/xo/magic/internal/table"
 )
 
 // The expected values in this file are what glibc and libmagic 5.48 give
@@ -95,13 +97,13 @@ func TestStrncmp(t *testing.T) {
 		{"abc", "abcd", rules.StrFullWord, 1},
 		{"abc", "abc d", rules.StrFullWord, 0},
 	} {
-		got := strncmp([]byte(test.a), []byte(test.b), len(test.a), len(test.b), test.flags)
+		got := strncmp(test.a, []byte(test.b), len(test.a), len(test.b), test.flags)
 		if got != test.want {
 			t.Errorf("%q, %q, %#x: expected %d, got: %d", test.a, test.b, test.flags, test.want, got)
 		}
 	}
 	// The byte after a full word is past maxlen, so strncmp does not read it.
-	if got := strncmp([]byte("abc"), []byte("abcd"), 3, 3, rules.StrFullWord); got != 0 {
+	if got := strncmp("abc", []byte("abcd"), 3, 3, rules.StrFullWord); got != 0 {
 		t.Errorf("expected 0, got: %d", got)
 	}
 }
@@ -224,7 +226,7 @@ func TestCSV(t *testing.T) {
 // that the comma wins over the tab, and the tab over the semicolon.
 func TestSeparatedValues(t *testing.T) {
 	t.Parallel()
-	e := New(&rules.Database{})
+	e := New(&rules.Table{})
 	for _, test := range []struct {
 		in, desc, mime string
 	}{
@@ -338,7 +340,7 @@ func TestPrintable(t *testing.T) {
 
 func TestBufferOfOneByte(t *testing.T) {
 	t.Parallel()
-	e := New(&rules.Database{})
+	e := New(&rules.Table{})
 	for _, test := range []struct {
 		in    string
 		flags Flags
@@ -406,7 +408,7 @@ func TestFmtcheck(t *testing.T) {
 // answers as libmagic does when it finds no program for the format.
 func TestCompressWithoutDecoder(t *testing.T) {
 	t.Parallel()
-	e := New(&rules.Database{})
+	e := New(&rules.Table{})
 	got, err := e.Buffer([]byte("\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03hello"), Compress)
 	want := "ERROR:[gzip: Cannot posix_spawn `gzip', No such file or directory] (data)"
 	if err != nil || got != want {
@@ -430,7 +432,7 @@ func TestWindowMatchesFind(t *testing.T) {
 		for i := range buf {
 			buf[i] = alphabet[rng.IntN(len(alphabet))]
 		}
-		st := &state{}
+		st := &state{shared: &Shared{}}
 		w := st.window(buf)
 		for range 5 {
 			end := rng.IntN(len(buf) + 1)
@@ -440,5 +442,181 @@ func TestWindowMatchesFind(t *testing.T) {
 				t.Fatalf("%q[:%d]: expected (%d, %d, %v), got: (%d, %d, %v)", buf, end, wso, weo, wok, so, eo, ok)
 			}
 		}
+	}
+}
+
+// TestRegexShortcuts checks that a regex that skips a text without a string
+// that it needs, and that tries only the starts of lines, gives the match of
+// the regular expression alone, for each regular expression of the rules.
+func TestRegexShortcuts(t *testing.T) {
+	t.Parallel()
+	e, err := loadRules()
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	seen := map[string]bool{}
+	var pats []string
+	table, err := embedded.Load()
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	for _, set := range table.Sets {
+		for _, g := range set {
+			for _, r := range g {
+				if r.Type == rules.Regex && !seen[r.Value] {
+					seen[r.Value] = true
+					pats = append(pats, r.Value)
+				}
+			}
+		}
+	}
+	if len(pats) < 100 || len(e.regex) < len(pats) {
+		t.Fatalf("expected at least 100 regular expressions, got: %d", len(pats))
+	}
+	pats = append(pats, "^a|^b", "^", "^$", "^a*", "^(a|b?)c", "(^a)b", "^a|b", "^[^a]", "^\x8a", "^[^ -~]", "x*", "(ab)+c", "(ab){0,2}c", "^\\bA", "a\n^b")
+	rng := rand.New(rand.NewPCG(5, 6))
+	checked, matched := 0, 0
+	for _, pat := range pats {
+		for _, icase := range []bool{false, true} {
+			rx, err := compileRegex(cstr([]byte(pat)), icase)
+			if err != nil {
+				t.Fatalf("%q: expected no error, got: %v", pat, err)
+			}
+			s, err := translate(cstr([]byte(pat)), icase)
+			if err != nil {
+				t.Fatalf("%q: expected no error, got: %v", pat, err)
+			}
+			plain := &regex{re: regexp.MustCompile(s)}
+			plain.re.Longest()
+			tree, err := syntax.Parse(s, syntax.Perl)
+			if err != nil {
+				t.Fatalf("%q: expected no error, got: %v", pat, err)
+			}
+			for range 100 {
+				text := randomText(rng, tree)
+				so, eo, ok := rx.find(text)
+				wso, weo, wok := plain.find(text)
+				if so != wso || eo != weo || ok != wok {
+					t.Fatalf("%q, fold %v, on %q: expected (%d, %d, %v), got: (%d, %d, %v)", pat, icase, text, wso, weo, wok, so, eo, ok)
+				}
+				checked++
+				if ok {
+					matched++
+				}
+			}
+		}
+	}
+	t.Logf("%d patterns, %d texts, %d matches", len(pats), checked, matched)
+}
+
+// randomText returns lines that hold pieces of t, bytes of its texts and
+// texts that match it.
+func randomText(rng *rand.Rand, t *syntax.Regexp) []byte {
+	var out []rune
+	for range rng.IntN(6) {
+		switch rng.IntN(4) {
+		case 0:
+			out = append(out, '\n')
+		case 1:
+			out = append(out, rune(rng.IntN(256)))
+		case 2:
+			// A text that an edit of one character may keep from a match.
+			at := len(out)
+			out = appendMatch(rng, out, t)
+			if len(out) > at {
+				out[at+rng.IntN(len(out)-at)] = rune(rng.IntN(256))
+			}
+		default:
+			out = appendMatch(rng, append(out, '\n'), t)
+		}
+	}
+	text := make([]byte, len(out))
+	for i, r := range out {
+		text[i] = byte(r)
+	}
+	return text
+}
+
+// appendMatch appends a text that t matches, if its tests of the place, such
+// as ^, hold there.
+func appendMatch(rng *rand.Rand, out []rune, t *syntax.Regexp) []rune {
+	least, more := 1, 0
+	switch t.Op {
+	case syntax.OpLiteral:
+		return append(out, t.Rune...)
+	case syntax.OpCharClass:
+		k := 2 * rng.IntN(len(t.Rune)/2)
+		lo, hi := t.Rune[k], min(t.Rune[k+1], 255)
+		return append(out, lo+rune(rng.IntN(int(max(hi-lo, 0))+1)))
+	case syntax.OpAlternate:
+		return appendMatch(rng, out, t.Sub[rng.IntN(len(t.Sub))])
+	case syntax.OpStar:
+		least, more = 0, 3
+	case syntax.OpPlus:
+		more = 3
+	case syntax.OpQuest:
+		least, more = 0, 1
+	case syntax.OpRepeat:
+		least, more = t.Min, 3
+		if t.Max >= 0 {
+			more = t.Max - t.Min
+		}
+	}
+	for range least + rng.IntN(more+1) {
+		for _, sub := range t.Sub {
+			out = appendMatch(rng, out, sub)
+		}
+	}
+	return out
+}
+
+// TestSearchFindsTheFirstPlace checks that a search with flags, which skips
+// to the bytes that can start a match, stops where a compare at each offset
+// stops.
+func TestSearchFindsTheFirstPlace(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(7, 8))
+	const alphabet = "aAbB <\n"
+	text := func(n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = alphabet[rng.IntN(len(alphabet))]
+		}
+		return string(b)
+	}
+	flags := []uint32{
+		0, rules.StrIgnoreLowercase, rules.StrIgnoreUppercase, rules.StrIgnoreLowercase | rules.StrIgnoreUppercase,
+		rules.StrCompactWhitespace, rules.StrCompactOptionalWhitespace, rules.StrFullWord, rules.StrTrim,
+	}
+	matched := 0
+	for range 20000 {
+		value, s := text(1+rng.IntN(3)), []byte(text(rng.IntN(40)))
+		limit, f := rng.IntN(30), flags[rng.IntN(len(flags))]
+		f |= flags[rng.IntN(len(flags))]
+		m := &rules.Rule{
+			Type: rules.Search, Reln: '=', Value: value, Vallen: uint8(len(value)),
+			Mask: uint64(f)<<32 | uint64(limit),
+		}
+		want := -1
+		// With no flags, libmagic looks one place further.
+		for i := 0; (limit == 0 || i < limit || f == 0 && i == limit) && i+len(value) <= len(s); i++ {
+			if strncmp(value, s[i:], len(value), len(s)-i, f) == 0 {
+				want = i
+				break
+			}
+		}
+		st := &state{shared: &Shared{}}
+		st.search.s, st.search.sLen = s, uint64(len(s))
+		got := -1
+		if st.check(m) == 1 {
+			got = int(st.search.offset)
+			matched++
+		}
+		if got != want {
+			t.Fatalf("%q in %q, range %d, flags %#x: expected %d, got: %d", value, s, limit, f, want, got)
+		}
+	}
+	if matched < 1000 {
+		t.Errorf("expected at least 1000 matches, got: %d", matched)
 	}
 }

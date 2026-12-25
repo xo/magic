@@ -21,6 +21,15 @@ type window struct {
 	high    int     // the index of the first byte above 0x7f, or -1 if none is scanned
 	u       []byte  // the bytes as UTF-8, one character for each byte
 	off     []int32 // off[i] is where byte i starts in u, for each converted byte and one more
+	found   []found // what find found
+}
+
+// found is a match of rx on the first end bytes of a window. A detection asks
+// for a rule once for each form of its result.
+type found struct {
+	rx          *regex
+	end, so, eo int
+	ok          bool
 }
 
 // maxWindows is how many windows a detection keeps. The rules for text read
@@ -37,7 +46,8 @@ type windows struct {
 // buffer, and is not empty.
 func (st *state) window(s []byte) *window {
 	key := &s[0]
-	for _, w := range st.windows.w[:st.windows.n] {
+	ws := &st.shared.windows
+	for _, w := range ws.w[:ws.n] {
 		if &w.raw[0] == key {
 			return w
 		}
@@ -47,7 +57,6 @@ func (st *state) window(s []byte) *window {
 	if i := bytes.IndexByte(raw, 0); i >= 0 {
 		w.nul = i
 	}
-	ws := &st.windows
 	copy(ws.w[1:], ws.w[:min(ws.n, maxWindows-1)])
 	ws.w[0] = w
 	ws.n = min(ws.n+1, maxWindows)
@@ -70,8 +79,20 @@ func (w *window) ascii(end int) bool {
 
 // find runs rx on the first end bytes of w, as find does on those bytes.
 func (w *window) find(rx *regex, end int) (int, int, bool) {
+	for i := range w.found {
+		if f := &w.found[i]; f.rx == rx && f.end == end {
+			return f.so, f.eo, f.ok
+		}
+	}
+	so, eo, ok := w.search(rx, end)
+	w.found = append(w.found, found{rx, end, so, eo, ok})
+	return so, eo, ok
+}
+
+// search is find for a rule that w did not see.
+func (w *window) search(rx *regex, end int) (int, int, bool) {
 	if w.ascii(end) {
-		loc := rx.re.FindIndex(w.raw[:end])
+		loc := rx.index(w.raw[:end])
 		if loc == nil {
 			return 0, 0, false
 		}
@@ -85,7 +106,7 @@ func (w *window) find(rx *regex, end int) (int, int, bool) {
 		w.u = utf8.AppendRune(w.u, rune(w.raw[i]))
 		w.off = append(w.off, int32(len(w.u)))
 	}
-	loc := rx.re.FindIndex(w.u[:w.off[end]])
+	loc := rx.index(w.u[:w.off[end]])
 	if loc == nil {
 		return 0, 0, false
 	}

@@ -630,6 +630,9 @@ func signExtend(e *Entry, v uint64) uint64 {
 		Long, BELong, LELong, MELong, Float, BEFloat, LEFloat,
 		MSDOSDate, BEMSDOSDate, LEMSDOSDate, MSDOSTime, BEMSDOSTime, LEMSDOSTime:
 		return uint64(int64(int32(v)))
+	case BEID3, LEID3:
+		// libmagic has no case for them, and returns FILE_BADSIZE.
+		return math.MaxUint64
 	}
 	return v
 }

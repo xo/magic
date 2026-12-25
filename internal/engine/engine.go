@@ -82,15 +82,15 @@ const (
 
 // Engine runs a compiled database. It is safe for concurrent use.
 type Engine struct {
-	sets  [2]*table
-	names map[string]nameRef
+	// bin and text are the rules of set 0 for binary data and for text, in
+	// their order. A rule can be in both.
+	bin, text [][]rules.Rule
+	// names holds the rule of each name, of set 1, as a list of one rule.
+	names map[string][][]rules.Rule
+	regex []regexSlot
 }
 
-// nameRef is where the rule of a name starts in set 1, and how many
-// entries it has, as file_magicfind finds it.
-type nameRef struct{ start, n int }
-
-// regexSlot holds the compiled regular expression of one entry, compiled
+// regexSlot holds the compiled regular expression of one rule, compiled
 // the first time a rule needs it.
 type regexSlot struct {
 	once sync.Once
@@ -98,45 +98,35 @@ type regexSlot struct {
 	err  error
 }
 
-// New returns an engine for db.
-func New(db *rules.Database) *Engine {
-	e := &Engine{names: map[string]nameRef{}}
-	for i, set := range db.Sets {
-		t := &table{}
-		for _, g := range set {
-			t.entries = append(t.entries, g...)
-		}
-		t.rx = make([]regexSlot, len(t.entries))
-		e.sets[i] = t
+// New returns an engine for the rules of t.
+func New(t *rules.Table) *Engine {
+	e := &Engine{
+		names: map[string][][]rules.Rule{},
+		regex: make([]regexSlot, t.Regexes),
 	}
-	// file_magicfind takes the first rule of the name, and ends it at the
-	// next line at level 0.
-	t := e.sets[1]
-	for i := range t.entries {
-		m := &t.entries[i]
-		if m.Type != rules.Name {
-			continue
+	for _, r := range t.Sets[0] {
+		if r[0].Flag&rules.FlagBinTest != 0 {
+			e.bin = append(e.bin, r)
 		}
-		name := string(cstr(m.Value[:]))
-		if _, ok := e.names[name]; ok {
-			continue
+		if r[0].Flag&rules.FlagTextTest != 0 {
+			e.text = append(e.text, r)
 		}
-		j := i + 1
-		for j < len(t.entries) && t.entries[j].ContLevel != 0 {
-			j++
+	}
+	// file_magicfind takes the first rule of the name.
+	for i, r := range t.Sets[1] {
+		if name := r[0].Value; e.names[name] == nil {
+			e.names[name] = t.Sets[1][i : i+1]
 		}
-		e.names[name] = nameRef{i, j - i}
 	}
 	return e
 }
 
-// regex returns the compiled regular expression of entry idx of t.
-func (t *table) regex(idx int) (*regex, error) {
-	s := &t.rx[idx]
+// compiled returns the compiled regular expression of m.
+func (e *Engine) compiled(m *rules.Rule) (*regex, error) {
+	s := &e.regex[m.Num]
 	s.once.Do(func() {
-		m := &t.entries[idx]
 		icase := m.StrFlags()&(rules.StrIgnoreLowercase|rules.StrIgnoreUppercase) != 0
-		s.rx, s.err = compileRegex(cstr(m.Value[:]), icase)
+		s.rx, s.err = compileRegex(cstr([]byte(m.Value)), icase)
 		if s.err != nil {
 			s.err = fmt.Errorf("line %d: %w", m.Lineno, s.err)
 		}
@@ -165,11 +155,10 @@ type state struct {
 		offset uint64
 		rmLen  uint64
 	}
-	val value
-	li  []levelInfo
-	// windows holds the bytes that regular expressions read, as Latin-1.
-	windows windows
-	line    uint32 // the line of the rule that runs, for an error
+	val    value
+	li     []levelInfo
+	line   uint32 // the line of the rule that runs, for an error
+	shared *Shared
 }
 
 // printf appends to the output, as file_printf does. After an error it
@@ -286,6 +275,9 @@ type Call struct {
 	// FS is the file system that FileContext reads, or nil for the file
 	// system of the os package.
 	FS FS
+	// Shared is what the calls of one detection share, or nil for a call of
+	// its own.
+	Shared *Shared
 }
 
 // newState returns the state of one detection.
@@ -301,7 +293,14 @@ func (e *Engine) newState(ctx context.Context, c Call) *state {
 	if fsys == nil {
 		fsys = osFS{}
 	}
-	return &state{e: e, flags: c.Flags, ctx: ctx, bytesMax: limit, fsys: fsys}
+	sh := c.Shared
+	if sh == nil {
+		sh = &Shared{}
+	}
+	st := &state{e: e, flags: c.Flags, ctx: ctx, bytesMax: limit, fsys: fsys, shared: sh}
+	// A search has no buffer until a rule sets one.
+	st.search.null = true
+	return st
 }
 
 // BufferContext is Buffer with a context and a limit. The engine does not
@@ -322,8 +321,11 @@ func (e *Engine) BufferContext(ctx context.Context, data []byte, c Call) (string
 // that reads from the end.
 func (e *Engine) ReaderAtContext(ctx context.Context, r io.ReaderAt, size int64, c Call) (string, error) {
 	st := e.newState(ctx, c)
+	if b := st.shared.buf; b != nil {
+		return st.whole(b)
+	}
 	n := int(min(size, int64(st.bytesMax)))
-	data := make([]byte, n)
+	data := st.newBuffer(n)
 	got, err := r.ReadAt(data, 0)
 	if err != nil && err != io.EOF {
 		return "", fmt.Errorf("reading: %w", err)
@@ -334,12 +336,19 @@ func (e *Engine) ReaderAtContext(ctx context.Context, r io.ReaderAt, size int64,
 		info.tail = data
 	} else {
 		tl := min(size, int64(st.bytesMax))
-		info.tail = make([]byte, tl)
+		info.tail = st.newBuffer(int(tl))
 		if _, err := r.ReadAt(info.tail, size-tl); err != nil && err != io.EOF {
 			return "", fmt.Errorf("reading: %w", err)
 		}
 	}
-	return st.result(st.buffer(&buffer{data: data, file: info}, len(data)))
+	return st.whole(&buffer{data: data, file: info})
+}
+
+// whole describes b, the content of a file, and shares it.
+func (st *state) whole(b *buffer) (string, error) {
+	st.shared.buf = b
+	c := *b
+	return st.result(st.buffer(&c, len(c.data)))
 }
 
 // result is what magic_buffer returns: the output, or the error.

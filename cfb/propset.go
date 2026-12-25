@@ -134,19 +134,38 @@ type Section struct {
 //   - VTCLSID: GUID
 //   - VTVector with one of these types: []any of the values
 //   - VTVector with VTVariant: []any of Variant
+//   - VTArray with one of the types that [MS-OLEPS] allows in an array:
+//     Array
 //
-// For any other type, Value holds the bytes after the type, up to the next
-// property or to the end of the section, as a []byte.
+// For any other type, and for an array that is damaged or that holds a type
+// that the package does not read, Value holds the bytes after the type, up to
+// the next property or to the end of the section, as a []byte.
 type Property struct {
 	ID    uint32
 	Type  PropertyType
 	Value any
 }
 
-// Variant is an element of a vector of VTVariant.
+// Variant is an element of a vector or of an array of VTVariant.
 type Variant struct {
 	Type  PropertyType
 	Value any
+}
+
+// Array is the value of a property of a type with VTArray, an array with 1 to
+// 31 dimensions.
+type Array struct {
+	Dims []ArrayDimension
+	// Values holds the elements, as a Property holds a value of their type.
+	// The index of the last dimension changes first. The number of elements is
+	// the product of the sizes of the dimensions.
+	Values []any
+}
+
+// ArrayDimension is a dimension of an Array.
+type ArrayDimension struct {
+	Size        uint32
+	IndexOffset int32 // the index of the first element, such as 0 or 1
 }
 
 // CodePageString is a string in the code page of its section.
@@ -155,10 +174,16 @@ type CodePageString struct {
 	Bytes    []byte // the bytes of the string, with the NUL at the end
 }
 
-// Text returns the string before the first NUL, as UTF-8. It decodes the
-// code pages 1200 (UTF-16), 65001 (UTF-8), 1252 (Windows Latin 1) and 28591
-// (ISO 8859-1). For another code page, it decodes only a string of ASCII.
-// When it cannot decode the string, it returns false.
+// Text returns the string before the first NUL, as UTF-8. It decodes these
+// code pages:
+//
+//   - 1200 (UTF-16) and 65001 (UTF-8).
+//   - 874 and 1250 to 1258, the code pages of Windows with one byte for each
+//     character.
+//   - 28591 (ISO 8859-1) and 10000 (Mac OS Roman).
+//
+// For another code page, such as 932 for Japanese, it decodes only a string
+// of ASCII. When it cannot decode the string, it returns false.
 func (s CodePageString) Text() (string, bool) {
 	b := s.Bytes
 	if s.CodePage == 1200 {
@@ -175,35 +200,23 @@ func (s CodePageString) Text() (string, bool) {
 	if i := slices.Index(b, 0); i >= 0 {
 		b = b[:i]
 	}
-	switch s.CodePage {
-	case 65001:
+	if s.CodePage == 65001 {
 		return string(b), utf8.Valid(b)
-	case 1252, 28591:
-		var sb strings.Builder
-		for _, c := range b {
-			r := rune(c)
-			if s.CodePage == 1252 && c >= 0x80 && c < 0xA0 {
-				r = cp1252[c-0x80]
-			}
-			sb.WriteRune(r)
-		}
-		return sb.String(), true
 	}
+	table := codePage(s.CodePage)
+	var sb strings.Builder
 	for _, c := range b {
-		if c >= 0x80 {
+		r := rune(c)
+		switch {
+		case c < 0x80 || s.CodePage == 28591:
+		case table == nil || table[c-0x80] == 0:
 			return "", false
+		default:
+			r = rune(table[c-0x80])
 		}
+		sb.WriteRune(r)
 	}
-	return string(b), true
-}
-
-// cp1252 maps the bytes 0x80 to 0x9F of code page 1252. A byte that the
-// code page does not use maps to the same number, as Windows maps it.
-var cp1252 = [32]rune{
-	0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
-	0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
-	0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
-	0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+	return sb.String(), true
 }
 
 // Filetime is a FILETIME: the number of intervals of 100 ns since
@@ -384,6 +397,12 @@ func parseSection(b []byte, off uint32) (*Section, error) {
 				continue
 			}
 			p.Value = val
+		case t&VTArray != 0 && t&^VTArray < VTVector:
+			if arr, ok := parseArray(v, t&^VTArray, s.CodePage); ok {
+				p.Value = arr
+			} else {
+				p.Value = sec[e.off+4 : end(e.off)]
+			}
 		default:
 			val, _, ok := parseValue(v, t, s.CodePage, 0)
 			if !ok {
@@ -507,9 +526,49 @@ func parseVector(b []byte, t PropertyType, cp uint16) ([]any, bool) {
 	if len(b) < 4 {
 		return nil, false
 	}
-	n := le.Uint32(b)
-	b = b[4:]
-	if uint64(n) > uint64(len(b)) {
+	return parseElements(b[4:], t, cp, uint64(le.Uint32(b)))
+}
+
+// maxDimensions is the most dimensions of an array, in [MS-OLEPS] 2.14.4.
+const maxDimensions = 31
+
+// parseArray reads an array of values of the type t at the start of b: the
+// ArrayHeader of [MS-OLEPS] 2.14.4, then the elements. It returns false for a
+// type that [MS-OLEPS] does not allow in an array, or that the package does
+// not read, such as VT_DECIMAL.
+func parseArray(b []byte, t PropertyType, cp uint16) (Array, bool) {
+	switch t {
+	case VTI2, VTI4, VTR4, VTR8, VTCY, VTDate, VTBSTR, VTError, VTBool, VTVariant, VTI1, VTUI1, VTUI2, VTUI4, VTInt, VTUInt:
+	default:
+		return Array{}, false
+	}
+	if len(b) < 8 || le.Uint32(b) != uint32(t) {
+		return Array{}, false
+	}
+	dims := le.Uint32(b[4:])
+	b = b[8:]
+	if dims < 1 || dims > maxDimensions || int(dims) > len(b)/8 {
+		return Array{}, false
+	}
+	a := Array{Dims: make([]ArrayDimension, dims)}
+	n := uint64(1)
+	for i := range a.Dims {
+		a.Dims[i] = ArrayDimension{Size: le.Uint32(b[8*i:]), IndexOffset: int32(le.Uint32(b[8*i+4:]))}
+		// Each element has 1 byte or more, and a section has under 2^32
+		// bytes, so the product does not overflow.
+		if n *= uint64(a.Dims[i].Size); n > uint64(len(b)) {
+			return Array{}, false
+		}
+	}
+	var ok bool
+	a.Values, ok = parseElements(b[8*dims:], t, cp, n)
+	return a, ok
+}
+
+// parseElements reads the n values of the type t of a vector or an array,
+// from the start of b.
+func parseElements(b []byte, t PropertyType, cp uint16, n uint64) ([]any, bool) {
+	if n > uint64(len(b)) {
 		return nil, false
 	}
 	vals := make([]any, 0, n)

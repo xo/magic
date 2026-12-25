@@ -7,7 +7,8 @@ import (
 
 // encoder is a small LZX compressor for the tests. It writes verbatim,
 // aligned offset and uncompressed blocks, matches with the three recent
-// offsets, runs of the pretree, E8 translation, and resets.
+// offsets, runs of the pretree, E8 translation, and resets. With delta, it
+// writes LZX DELTA, with matches of up to a whole frame.
 type encoder struct {
 	windowSize int
 	// interval is the number of frames from one reset to the next, or 0 for
@@ -19,6 +20,9 @@ type encoder struct {
 	// of the blocks, in turn.
 	blockSize int
 	kinds     []int
+	// delta is true for LZX DELTA, and ref is its reference data.
+	delta bool
+	ref   []byte
 
 	slots       int
 	main, lens  []uint8
@@ -28,6 +32,8 @@ type encoder struct {
 	out, length int
 	cut         int
 	kind        int
+	// top is the highest position slot of a match so far.
+	top int
 }
 
 // token is a literal, when n is 0, or a match of n bytes from off back.
@@ -39,7 +45,7 @@ type token struct {
 
 // encode compresses data, and returns the compressed bytes of each frame.
 func (e *encoder) encode(data []byte) [][]byte {
-	e.slots = map[int]int{1 << 15: 30, 1 << 16: 32, 1 << 17: 34, 1 << 18: 36, 1 << 19: 38, 1 << 20: 42, 1 << 21: 50}[e.windowSize]
+	e.slots = map[int]int{1 << 15: 30, 1 << 16: 32, 1 << 17: 34, 1 << 18: 36, 1 << 19: 38, 1 << 20: 42, 1 << 21: 50, 1 << 22: 66, 1 << 23: 98, 1 << 24: 162, 1 << 25: 290}[e.windowSize]
 	e.frames = nil
 	group := len(data)
 	if e.interval > 0 {
@@ -118,15 +124,35 @@ func translate(f []byte, pos, size int32) {
 	}
 }
 
+// refHashed is the number of bytes at each end of the reference data in which
+// tokens finds matches.
+const refHashed = 1 << 16
+
 // tokens finds matches with a hash of 3 bytes. A match does not pass the
 // end of a frame, and reaches no further back than the window allows.
 func (e *encoder) tokens(g []byte) []token {
 	var out []token
 	head := map[uint32][]int{}
 	r := [3]uint32{1, 1, 1}
-	for i := 0; i < len(g); {
-		end := min((i/FrameSize+1)*FrameSize, len(g))
-		limit := min(257, end-i)
+	longest, skip := maxLength, len(e.ref)
+	if e.delta {
+		longest = FrameSize
+	}
+	g = slices.Concat(e.ref, g)
+	add := func(i int) {
+		if i+3 <= len(g) {
+			h := uint32(g[i])<<16 | uint32(g[i+1])<<8 | uint32(g[i+2])
+			head[h] = append(head[h], i)
+		}
+	}
+	for i := range skip {
+		if i < refHashed || i >= skip-refHashed {
+			add(i)
+		}
+	}
+	for i := skip; i < len(g); {
+		end := min(skip+((i-skip)/FrameSize+1)*FrameSize, len(g))
+		limit := min(longest, end-i)
 		var best token
 		try := func(off uint32, minLen int) {
 			if off == 0 || int(off) > i || int(off) > e.windowSize-3 {
@@ -143,10 +169,8 @@ func (e *encoder) tokens(g []byte) []token {
 		for _, off := range r {
 			try(off, 2)
 		}
-		var h uint32
 		if i+3 <= len(g) {
-			h = uint32(g[i])<<16 | uint32(g[i+1])<<8 | uint32(g[i+2])
-			c := head[h]
+			c := head[uint32(g[i])<<16|uint32(g[i+1])<<8|uint32(g[i+2])]
 			for k := len(c) - 1; k >= max(0, len(c)-32); k-- {
 				try(uint32(i-c[k]), 3)
 			}
@@ -165,10 +189,7 @@ func (e *encoder) tokens(g []byte) []token {
 			}
 		}
 		for k := range max(best.n, 1) {
-			if i+k+3 <= len(g) {
-				hk := uint32(g[i+k])<<16 | uint32(g[i+k+1])<<8 | uint32(g[i+k+2])
-				head[hk] = append(head[hk], i+k)
-			}
+			add(i + k)
 		}
 		out = append(out, best)
 		i += max(best.n, 1)
@@ -218,6 +239,24 @@ type sym struct {
 	n       int
 }
 
+// extra writes the Extra Length field of LZX DELTA, for a match of n bytes.
+func (e *encoder) extra(n int) {
+	switch v := uint32(n - maxLength); {
+	case v < 256:
+		e.w.write(0, 1)
+		e.w.write(v, 8)
+	case v < 256+1024:
+		e.w.write(0b10, 2)
+		e.w.write(v-256, 10)
+	case v < 256+1024+4096:
+		e.w.write(0b110, 3)
+		e.w.write(v-256-1024, 12)
+	default:
+		e.w.write(0b111, 3)
+		e.w.write(v, 15)
+	}
+}
+
 // block writes a verbatim or aligned offset block.
 func (e *encoder) block(tokens []token, size int) {
 	syms := make([]sym, 0, len(tokens))
@@ -253,11 +292,12 @@ func (e *encoder) block(tokens []token, size int) {
 			}
 			e.r = [3]uint32{t.off, e.r[0], e.r[1]}
 		}
+		e.top = max(e.top, slot)
 		head := min(t.n-2, 7)
 		s.main = 256 + slot*8 + head
 		mainFreq[s.main]++
 		if head == 7 {
-			s.length = t.n - 9
+			s.length = min(t.n, maxLength) - 9
 			lenFreq[s.length]++
 		}
 		syms = append(syms, s)
@@ -290,6 +330,9 @@ func (e *encoder) block(tokens []token, size int) {
 			e.w.write(alnCodes[s.footer&7], uint(alnLens[s.footer&7]))
 		} else {
 			e.w.write(s.footer, s.bits)
+		}
+		if e.delta && s.n >= maxLength {
+			e.extra(s.n)
 		}
 		e.done(s.n)
 	}

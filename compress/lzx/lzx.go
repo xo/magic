@@ -4,12 +4,13 @@
 // the commit that docs/upstream/upstreams.tsv names (D61). It differs from
 // lzxd in these places:
 //
-//   - It decodes LZX as CAB and CHM use it, with windows of 2^15 to 2^21
-//     bytes. lzxd also takes the larger windows of LZX DELTA. It has no
-//     extra match length of LZX DELTA, as lzxd has none.
+//   - NewDecoder decodes LZX as CAB and CHM use it, with windows of 2^15 to
+//     2^21 bytes. NewDeltaDecoder decodes LZX DELTA, with windows of 2^17 to
+//     2^25 bytes. lzxd takes the windows of both. It has no extra match length
+//     and no reference data, which LZX DELTA needs. They follow [MS-PATCH].
 //   - A match can write past the end of a frame. The bytes past it start the
 //     next frame, and Overrun gives their number. lzxd does not stop when a
-//     match passes the end.
+//     match passes the end. In LZX DELTA, such a match is an error.
 //   - An uncompressed block of an odd size is followed by a byte of padding
 //     in the same frame. When the block ends with the frame, the next frame
 //     starts with no padding, and Used counts the byte of padding in the
@@ -17,10 +18,11 @@
 //   - E8 translation changes a value of 0 to the negative of the position.
 //     lzxd tests for a value over 0, and changes 0 by the translation size.
 //   - Every match offset is checked against the bytes decoded since the
-//     last reset, and errors do not panic.
+//     last reset and the reference data, and errors do not panic.
 
 // Package lzx decodes LZX, the compression of Microsoft that CAB archives and
-// CHM help files use. A frame of LZX holds 32768 bytes of output, and the last
+// CHM help files use, and LZX DELTA, which the offline address books of
+// Exchange use. A frame of LZX holds 32768 bytes of output, and the last
 // frame can hold fewer. The decoder reads one frame at a time, and keeps the
 // window and the Huffman codes from one frame to the next, until a reset.
 // Decoder.Used gives the bytes that a frame read, so a caller finds where the
@@ -31,6 +33,10 @@
 // Section reads the content of a CHM file, which resets the decoder at a fixed
 // interval of frames. It can start at any reset, so it can read any part of
 // the content.
+//
+// NewDeltaDecoder returns a decoder of LZX DELTA. It has larger windows,
+// longer matches and reference data, such as the old version of a file, which
+// the matches can reach.
 //
 // LZX is not a format of libmagic, so the package does not register with
 // github.com/xo/magic/compress (D61). It is a port of the crate lzxd, which
@@ -59,8 +65,9 @@ const (
 )
 
 // footer and base give the number of extra bits of each position slot, and
-// the lowest offset of the slot, plus 2.
-var footer, base [50]uint32
+// the lowest offset of the slot, plus 2. Only LZX DELTA uses the slots from
+// 50.
+var footer, base [290]uint32
 
 func init() {
 	for s := range footer {
@@ -78,17 +85,25 @@ func init() {
 	}
 }
 
-// Decoder decodes the frames of one stream of LZX. It is not safe for
-// concurrent use.
+// overrun is the space of the window after its last frame, for the bytes that
+// a match writes past the end of the frame.
+const overrun = 512
+
+// Decoder decodes the frames of one stream of LZX or LZX DELTA. It is not safe
+// for concurrent use.
 type Decoder struct {
 	windowSize int
 	// slots is the number of position slots of the window.
 	slots int
+	// delta is true for LZX DELTA, and ref is its reference data.
+	delta bool
+	ref   []byte
 
-	// win holds the output since the last reset. It holds the window, and the
-	// bytes that a match wrote past the end of the last frame. wpos is where
-	// the next byte goes. written and emitted count the bytes since the reset
-	// that went into win, and that went out.
+	// win holds the output since the last reset, after the reference data. It
+	// holds the window, and the bytes that a match wrote past the end of the
+	// last frame. wpos is where the next byte goes. written and emitted count
+	// the bytes that went into win, and that went out, since the reset. Both
+	// count the reference data.
 	win               []byte
 	wpos              int
 	written, emitted  int64
@@ -134,7 +149,7 @@ func NewDecoder(windowSize int) (*Decoder, error) {
 	d := &Decoder{
 		windowSize: windowSize,
 		slots:      slots,
-		win:        make([]byte, windowSize+FrameSize+512),
+		win:        make([]byte, windowSize+FrameSize+overrun),
 		main:       newTree(256 + 8*slots),
 		length:     newTree(249),
 		aln:        newTree(8),
@@ -144,11 +159,49 @@ func NewDecoder(windowSize int) (*Decoder, error) {
 	return d, nil
 }
 
+// NewDeltaDecoder returns a decoder of LZX DELTA, the format of [MS-PATCH]
+// 14.1, with a window of windowSize bytes, a power of two from 2^17 to 2^25.
+// The stream does not hold the size of its window. ref is the reference data
+// that the compressor had, or nil. The matches of the stream can reach it as
+// if it came before the output. The decoder keeps ref, so it must not change.
+//
+// [MS-PATCH] says that the window should be the smallest power of two that
+// holds the reference data, rounded up to a multiple of 32768 bytes, and the
+// output. When ref is longer than the window, the decoder uses its last bytes.
+//
+// LZX DELTA gives the size of each compressed frame in 2 bytes, little
+// endian, before the frame. The caller reads this size, and calls Decode with
+// the bytes of the frame after it. The memory of the window grows with the
+// output, up to windowSize.
+//
+// [MS-PATCH]: https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-patch/
+func NewDeltaDecoder(windowSize int, ref []byte) (*Decoder, error) {
+	slots := map[int]int{1 << 17: 34, 1 << 18: 36, 1 << 19: 38, 1 << 20: 42, 1 << 21: 50, 1 << 22: 66, 1 << 23: 98, 1 << 24: 162, 1 << 25: 290}[windowSize]
+	if slots == 0 {
+		return nil, fmt.Errorf("lzx: the window size %d of LZX DELTA is not a power of two from 2^17 to 2^25", windowSize)
+	}
+	d := &Decoder{
+		windowSize: windowSize,
+		slots:      slots,
+		delta:      true,
+		ref:        ref[max(0, len(ref)-windowSize):],
+		main:       newTree(256 + 8*slots),
+		length:     newTree(249),
+		aln:        newTree(8),
+		pre:        newTree(20),
+	}
+	d.win = make([]byte, len(d.ref)+FrameSize+overrun)
+	d.Reset()
+	return d, nil
+}
+
 // Reset starts the decoder again, as at the start of a stream. The next
 // frame reads the header of E8 translation, the Huffman codes start empty,
-// and no match can reach the bytes before the reset.
+// and no match can reach the bytes before the reset, except the reference
+// data of LZX DELTA.
 func (d *Decoder) Reset() {
-	d.wpos, d.written, d.emitted, d.pos = 0, 0, 0, 0
+	d.wpos = copy(d.win, d.ref)
+	d.written, d.emitted, d.pos = int64(d.wpos), int64(d.wpos), 0
 	clear(d.main.lens)
 	clear(d.length.lens)
 	d.header, d.e8, d.e8size = false, false, 0
@@ -224,6 +277,7 @@ func (d *Decoder) Uncompressed() bool {
 
 // frame decodes until win holds the n bytes of the frame.
 func (d *Decoder) frame(src []byte, n int) error {
+	d.grow()
 	b := &bitReader{src: src}
 	d.pad = false
 	if !d.header {
@@ -268,7 +322,7 @@ func (d *Decoder) frame(src []byte, n int) error {
 			}
 			continue
 		}
-		if err := d.symbol(b); err != nil {
+		if err := d.symbol(b, n-int(d.written-d.emitted)); err != nil {
 			return err
 		}
 	}
@@ -277,6 +331,20 @@ func (d *Decoder) frame(src []byte, n int) error {
 		d.used = min(d.used+1, len(src))
 	}
 	return nil
+}
+
+// grow makes room in the window for the next frame. The window of NewDecoder
+// has its full size. The one of NewDeltaDecoder starts smaller and doubles, up
+// to the same size. Until then the output does not wrap around.
+func (d *Decoder) grow() {
+	full := d.windowSize + FrameSize + overrun
+	need := d.wpos + FrameSize + overrun
+	if len(d.win) == full || need <= len(d.win) {
+		return
+	}
+	win := make([]byte, min(full, max(need, 2*len(d.win))))
+	copy(win, d.win[:d.wpos])
+	d.win = win
 }
 
 // block reads the header of the next block: its type in 3 bits and its size
@@ -355,7 +423,8 @@ func (d *Decoder) trees(b *bitReader) error {
 }
 
 // symbol decodes a literal or a match of a verbatim or aligned offset block.
-func (d *Decoder) symbol(b *bitReader) error {
+// room is the number of bytes that are left in the frame.
+func (d *Decoder) symbol(b *bitReader, room int) error {
 	sym, err := d.main.decode(b)
 	if err != nil {
 		return err
@@ -405,10 +474,22 @@ func (d *Decoder) symbol(b *bitReader) error {
 		off = base[slot] + v - 2
 		d.r[2], d.r[1], d.r[0] = d.r[1], d.r[0], off
 	}
+	if d.delta {
+		if n == maxLength {
+			extra, err := extraLength(b)
+			if err != nil {
+				return err
+			}
+			n += extra
+		}
+		if n > room {
+			return fmt.Errorf("%w: a match of %d bytes passes the end of its frame", ErrCorrupt, n)
+		}
+	}
 	if n > d.left {
 		return fmt.Errorf("%w: a match of %d bytes passes the end of its block", ErrCorrupt, n)
 	}
-	if off == 0 || int64(off) > d.written || int(off) > d.windowSize {
+	if off == 0 || int64(off) > d.written || int64(off) > int64(d.windowSize) {
 		return fmt.Errorf("%w: a match from %d bytes back, after %d bytes", ErrCorrupt, off, d.written)
 	}
 	from := d.wpos - int(off)
@@ -424,6 +505,34 @@ func (d *Decoder) symbol(b *bitReader) error {
 	}
 	d.left -= n
 	return nil
+}
+
+// maxLength is the longest match without an extra length.
+const maxLength = 257
+
+// extraLength reads the Extra Length field of LZX DELTA, [MS-PATCH] 2.6.6. It
+// follows a match of maxLength bytes, and gives the bytes to add to it.
+func extraLength(b *bitReader) (int, error) {
+	// The number of bits of the length, and the value to add, for each number
+	// of bits 1 before the length. 3 bits are the most, and no bit 0 follows
+	// them.
+	forms := [4]struct {
+		bits uint
+		add  int
+	}{{8, 0}, {10, 256}, {12, 256 + 1024}, {15, 0}}
+	k := 0
+	for k < 3 {
+		v, err := b.read(1)
+		if err != nil {
+			return 0, err
+		}
+		if v == 0 {
+			break
+		}
+		k++
+	}
+	v, err := b.read(forms[k].bits)
+	return int(v) + forms[k].add, err
 }
 
 // advance moves the window on by n bytes that were written at wpos.

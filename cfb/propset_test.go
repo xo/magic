@@ -2,8 +2,10 @@ package cfb_test
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,6 +188,20 @@ func TestCodePageStringText(t *testing.T) {
 		{65001, []byte("日本\x00"), "日本", true},
 		{65001, []byte("\xff\x00"), "\xff", false},
 		{1200, []byte{0x2c, 0x67, 0x41, 0, 0, 0, 0x42, 0}, "本A", true},
+		{874, []byte("\xca\xc7\xd1\xca\xb4\xd5\x00"), "สวัสดี", true},
+		{874, []byte("\xdb\x00"), "", false},
+		{1250, []byte("P\xf8\xedli\x9a \x9elu\x9dou\xe8k\xfd\x00"), "Příliš žluťoučký", true},
+		{1251, []byte("\xcf\xf0\xe8\xe2\xe5\xf2\x00"), "Привет", true},
+		{1253, []byte("\xca\xe1\xeb\xe7\xec\xdd\xf1\xe1\x00"), "Καλημέρα", true},
+		{1253, []byte("a\xd2\x00"), "", false},
+		{1254, []byte("\xdd\xfe\xfd\xf0\x00"), "İşığ", true},
+		{1255, []byte("\xf9\xec\xe5\xed\x00"), "שלום", true},
+		{1256, []byte("\xe3\xd1\xcd\xc8\xc7\x00"), "مرحبا", true},
+		{1257, []byte("\xc2\xf0ma\xe8\xe2t\xe2js\x00"), "Āšmačātājs", true},
+		{1258, []byte("Vi\xea\xf2t Nam \xfe\x00"), "Viê\u0323t Nam ₫", true},
+		// 0x81 has no character in 1252, and Windows maps it to U+0081.
+		{1252, []byte("\x81\x00"), "\u0081", true},
+		{10000, []byte("Caf\x8e \xdb\x00"), "Café €", true},
 		{932, []byte("plain\x00"), "plain", true},
 		{932, []byte("\x93\xfa\x96\x7b\x00"), "", false},
 	}
@@ -197,9 +213,81 @@ func TestCodePageStringText(t *testing.T) {
 	}
 }
 
+// TestParsePropertySetArrays reads properties with VTArray. An array that is
+// damaged, or that holds a type that the package does not read, keeps its
+// bytes.
+func TestParsePropertySetArrays(t *testing.T) {
+	t.Parallel()
+	str := func(s string) cfb.CodePageString {
+		return cfb.CodePageString{CodePage: 1251, Bytes: append([]byte(s), 0)}
+	}
+	// header returns an ArrayHeader for elements of type typ, with a size and
+	// an index offset for each dimension.
+	header := func(typ cfb.PropertyType, dims ...uint32) []byte {
+		b := append(u32(uint32(typ)), u32(uint32(len(dims)/2))...)
+		for _, d := range dims {
+			b = append(b, u32(d)...)
+		}
+		return b
+	}
+	one := []cfb.ArrayDimension{{Size: 1}}
+	two := []cfb.ArrayDimension{{Size: 2, IndexOffset: 1}}
+	for _, test := range []struct {
+		name string
+		typ  cfb.PropertyType
+		b    [][]byte
+		exp  any // nil when the property keeps its bytes
+	}{
+		{"i2", cfb.VTI2, [][]byte{header(cfb.VTI2, 3, 0), u16(1), u16(2), u16(0xFFFF)}, cfb.Array{
+			Dims: []cfb.ArrayDimension{{Size: 3}}, Values: []any{int16(1), int16(2), int16(-1)},
+		}},
+		{"r8", cfb.VTR8, [][]byte{header(cfb.VTR8, 1, 0), u64(0x3FF8000000000000)}, cfb.Array{Dims: one, Values: []any{1.5}}},
+		{"bool", cfb.VTBool, [][]byte{header(cfb.VTBool, 2, 1), u16(0xFFFF), u16(0)}, cfb.Array{Dims: two, Values: []any{true, false}}},
+		{"bstr", cfb.VTBSTR, [][]byte{header(cfb.VTBSTR, 2, 1), pad4(lpstr("\xe4\xe0")), pad4(lpstr("four"))}, cfb.Array{
+			Dims: two, Values: []any{str("\xe4\xe0"), str("four")},
+		}},
+		{"variant", cfb.VTVariant, [][]byte{header(cfb.VTVariant, 1, 0, 2, 1), typed(cfb.VTBSTR, lpstr("ab")), typed(cfb.VTUI1, []byte{7})}, cfb.Array{
+			Dims:   []cfb.ArrayDimension{{Size: 1}, {Size: 2, IndexOffset: 1}},
+			Values: []any{cfb.Variant{Type: cfb.VTBSTR, Value: str("ab")}, cfb.Variant{Type: cfb.VTUI1, Value: uint8(7)}},
+		}},
+		{"empty", cfb.VTI4, [][]byte{header(cfb.VTI4, 0, 0)}, cfb.Array{Dims: []cfb.ArrayDimension{{}}, Values: []any{}}},
+		{"decimal", 0x000E, [][]byte{header(0x000E, 1, 0), make([]byte, 16)}, nil},
+		{"filetime", cfb.VTFiletime, [][]byte{header(cfb.VTFiletime, 1, 0), u64(1)}, nil},
+		{"no element", cfb.VTEmpty, [][]byte{header(cfb.VTEmpty, 1<<31, 0)}, nil},
+		{"another type", cfb.VTI2, [][]byte{header(cfb.VTI4, 1, 0), u32(1)}, nil},
+		{"no dimension", cfb.VTI2, [][]byte{header(cfb.VTI2)}, nil},
+		{"32 dimensions", cfb.VTI2, [][]byte{header(cfb.VTI2, make([]uint32, 64)...)}, nil},
+		{"cut dimensions", cfb.VTI2, [][]byte{u32(2), u32(31), u32(1)}, nil},
+		{"too long", cfb.VTI4, [][]byte{header(cfb.VTI4, 3, 0), u32(1), u32(2)}, nil},
+		{"product", cfb.VTUI1, [][]byte{header(cfb.VTUI1, 1<<31, 0, 1<<31, 0, 4, 0), u32(0)}, nil},
+	} {
+		value := typed(cfb.VTArray|test.typ, test.b...)
+		ps, err := cfb.ParsePropertySet(propertySet(section{cfb.FMTIDUserDefinedProperties, []prop{
+			{cfb.PIDCodePage, typed(cfb.VTI2, u16(1251))},
+			{2, value},
+		}}))
+		if err != nil {
+			t.Fatalf("%s: expected no error, got: %v", test.name, err)
+		}
+		exp := test.exp
+		if exp == nil {
+			exp = value[4:]
+		}
+		p, ok := ps.Sections[0].Property(2)
+		if !ok || p.Type != cfb.VTArray|test.typ || !reflect.DeepEqual(p.Value, exp) {
+			t.Errorf("%s: expected %#v, got: %#v", test.name, exp, p.Value)
+		}
+	}
+}
+
 func FuzzParsePropertySet(f *testing.F) {
 	f.Add(summary(cfb.CFMetafilePict, pattern(40, 1)))
 	f.Add(docSummary())
+	bag, err := hex.DecodeString(strings.Join(strings.Fields(propertyBag), ""))
+	if err != nil {
+		f.Fatalf("expected no error, got: %v", err)
+	}
+	f.Add(bag)
 	f.Fuzz(func(t *testing.T, b []byte) {
 		ps, err := cfb.ParsePropertySet(b)
 		if err != nil {

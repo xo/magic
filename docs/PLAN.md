@@ -197,8 +197,11 @@ judge the rest when the port is close. The plan has these gates:
 6. The coverage of statements, reported for each package, and not a gate.
 7. The size that the port adds to a program, measured against D38.
 
-Gates 1, 2, 3 and 7 are tests in the test module. Items 4, 5 and 6 are not
-done, and `docs/BACKLOG.md` holds them.
+Gates 1, 2, 3 and 7 are tests in the test module. Item 4 is
+`TestFeaturesMatchFile`, `TestFeaturesMatchTheOracle` and
+`TestRandomRulesMatchTheOracle` in the test module. Item 5 is the fuzz targets
+of `internal/rules`, `internal/engine` and the root package. `CONTRIBUTING.md`
+gives the commands of items 5 and 6.
 
 ## Estimates
 
@@ -324,5 +327,19 @@ questions 4, 5, 7 and 8 by D54 to D57, and questions 17 to 22, about the
 binary walker, by D49 to D52, question 23 by D60, question 24 by D61, question
 25 by D62, question 26 by D64, question 27 by D65, question 28 by D67,
 question 29 by D65, question 30 by D14, question 31 by moving the base of lzxd
-to `e38ce31`, and question 32 by D76. No question is open. The next question
-is question 33.
+to `e38ce31`, and question 32 by D76. The next question is question 35.
+
+33. Must `cfb` decode the text of the code pages 932, 936, 949 and 950, for
+    Japanese, simplified Chinese, Korean and traditional Chinese? Compressed,
+    their tables take about 57 KB in each program that imports `cfb` (D80).
+    The choices are to leave them out, so that ivy converts the bytes with
+    `golang.org/x/text`, to put them in `cfb`, or to put them in a package of
+    their own. D80 leaves them out.
+34. Which targets must the `cross` job of CI also test? It builds and vets 16
+    targets that have no runner, and runs nothing on them (D12). The choices:
+    - None, as today.
+    - linux/386, which the runner can run without an emulator. It took about 2
+      minutes on 2026-12-25 on a busy machine.
+    - linux/386, linux/arm and linux/s390x with QEMU, and js/wasm with Node,
+      without `compress/rar`, which is too slow in an emulator. It took about 4
+      minutes. s390x is the only target with the other byte order.

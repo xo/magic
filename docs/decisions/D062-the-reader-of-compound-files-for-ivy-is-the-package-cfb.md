@@ -1,6 +1,6 @@
 # D62. The reader of Compound Files for ivy is the package cfb
 
-Status: Decided.
+Status: Decided. Amended by D80.
 
 A Compound File is a container of Microsoft. It holds a tree of storages and
 streams, as a file system holds folders and files. On 2026-11-17, ivy needed

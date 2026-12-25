@@ -1,6 +1,6 @@
 # D61. The decoders for ivy are packages of compress that do not register
 
-Status: Decided.
+Status: Decided. Amended by D80.
 
 On 2026-11-16, ivy needed three decoders to read MOBI books and CHM help
 files:

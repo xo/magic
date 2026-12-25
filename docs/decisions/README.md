@@ -80,15 +80,15 @@ D32 set the project up as a port of libmagic.
 | D57 | [CI passes before a tag](D057-ci-passes-before-a-tag.md) | Decided |
 | D58 | [CI runs no oracle](D058-ci-runs-no-oracle.md) | Decided. Amends D30. Amends D48. Amends D49 |
 | D59 | [The walker fixes a bug of binwalk with a decision, and so does the oracle](D059-the-walker-fixes-a-bug-of-binwalk-with-a-decision-and-so-does-the-oracle.md) | Decided. Amends D49. Amended by D60 |
-| D60 | [The walker follows binwalk-ng](D060-the-walker-follows-binwalk-ng.md) | Decided. Amends D49. Amends D59. Amended by D68 |
-| D61 | [The decoders for ivy are packages of compress that do not register](D061-the-decoders-for-ivy-are-packages-of-compress-that-do-not-register.md) | Decided |
-| D62 | [The reader of Compound Files for ivy is the package cfb](D062-the-reader-of-compound-files-for-ivy-is-the-package-cfb.md) | Decided |
+| D60 | [The walker follows binwalk-ng](D060-the-walker-follows-binwalk-ng.md) | Decided. Amends D49. Amends D59. Amended by D68. Amended by D79 |
+| D61 | [The decoders for ivy are packages of compress that do not register](D061-the-decoders-for-ivy-are-packages-of-compress-that-do-not-register.md) | Decided. Amended by D80 |
+| D62 | [The reader of Compound Files for ivy is the package cfb](D062-the-reader-of-compound-files-for-ivy-is-the-package-cfb.md) | Decided. Amended by D80 |
 | D63 | [The decoders of LZFSE and ADC for ivy follow D61](D063-the-decoders-of-lzfse-and-adc-for-ivy-follow-d61.md) | Decided |
 | D64 | [A package for ivy names the formats that libmagic names as their container](D064-a-package-for-ivy-names-the-formats-that-libmagic-names-as-their-container.md) | Decided |
 | D65 | [The package container names the format inside a container](D065-the-package-container-names-the-format-inside-a-container.md) | Decided |
 | D66 | [The engine keeps the error text of libmagic](D066-the-engine-keeps-the-error-text-of-libmagic.md) | Decided |
 | D67 | [Rules beyond libmagic are the option WithExtraRules](D067-rules-beyond-libmagic-are-the-option-withextrarules.md) | Decided |
-| D68 | [The walker uses the decoders of compress](D068-the-walker-uses-the-decoders-of-compress.md) | Decided. Amends D60 |
+| D68 | [The walker uses the decoders of compress](D068-the-walker-uses-the-decoders-of-compress.md) | Decided. Amends D60. Amended by D79 |
 | D69 | [DetectFS reads a file system that the program gives](D069-detectfs-reads-a-file-system-that-the-program-gives.md) | Decided. Amended by D71 |
 | D70 | [CI tests magic under TinyGo](D070-ci-tests-magic-under-tinygo.md) | Decided. Amends D12 |
 | D71 | [A Result keeps the forms that libmagic finds, and WithLimit takes 0](D071-a-result-keeps-the-forms-that-libmagic-finds-and-withlimit-takes-0.md) | Decided. Amends D69. Amended by D72 |
@@ -99,3 +99,5 @@ D32 set the project up as a port of libmagic.
 | D76 | [compress/rar has the capabilities of rar](D076-compress-rar-has-the-capabilities-of-rar.md) | Decided. Amends D74. Amends D75 |
 | D77 | [A workflow publishes the release of a tag](D077-a-workflow-publishes-the-release-of-a-tag.md) | Decided |
 | D78 | [macOS cannot fail CI](D078-macos-cannot-fail-ci.md) | Decided. Amends D12. Amends D53 |
+| D79 | [The walker can have new decoders](D079-the-walker-can-have-new-decoders.md) | Decided. Amends D60. Amends D68 |
+| D80 | [lzx reads LZX DELTA, and cfb reads more code pages and arrays](D080-lzx-reads-lzx-delta-and-cfb-reads-more-code-pages-and-arrays.md) | Proposed. Amends D61. Amends D62 |

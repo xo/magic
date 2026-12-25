@@ -2,18 +2,17 @@
 
 This document holds the design of the API of the pure Go port (D22). Phase 4
 built it, in `magic.go` and `options.go` (D47). The code differs from the
-proposal below in six places:
+proposal below in five places:
 
 1. A `Result` comes from one walk of the engine for each form, not from one
-   walk (D46).
+   walk (D46). The walks share what does not depend on the form, such as the
+   content of the file and the rules that cannot match.
 2. An `Option` returns an error, so that `WithLimit` can refuse a limit that
    is negative. A limit of 0 reads no bytes (D71).
 3. `WithDecompress` decodes the formats whose decoder the program imports
    from `compress/` (D45).
 4. `ErrStopped` is the error of a detection whose context is done.
-5. No `sync.Pool` reuses buffers yet, which answer 2 below expects.
-   `docs/BACKLOG.md` holds the item.
-6. `WithExtraRules` adds the rules of magic that libmagic does not have, in
+5. `WithExtraRules` adds the rules of magic that libmagic does not have, in
    `extra.go` (D67). A rule starts from the answer of libmagic, and gives a
    more exact MIME type, description or extensions. A form that the rule
    does not give, and the charset, stay as libmagic gives them. Without the

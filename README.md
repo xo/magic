@@ -165,8 +165,8 @@ Five more packages decode formats of books, help files and disk images.
 formats (D61, D63):
 `compress/palmdoc` decodes the text of PalmDOC and MOBI books,
 `compress/huffcdic` the Huffman compression of Mobipocket, and `compress/lzx`
-the LZX of CAB and CHM files, `compress/lzfse` the LZFSE of Apple, and
-`compress/adc` the ADC of older DMG files.
+the LZX of CAB and CHM files and LZX DELTA, `compress/lzfse` the LZFSE of
+Apple, and `compress/adc` the ADC of older DMG files.
 
 ### RAR archives
 
@@ -203,6 +203,9 @@ if _, err := io.WriteString(f, "hello"); err != nil {
 }
 return w.Close()
 ```
+
+`WriterOptions.Goroutines` packs on several goroutines. The archive has the
+same bytes with any number.
 
 To change an archive, write a new one. `Writer.Copy` takes a file from the old
 archive without packing it again. This program deletes a file:
@@ -331,17 +334,17 @@ for `zstd`.
 
 magic also builds with TinyGo 0.45, for Linux and for WebAssembly (wasip1,
 wasip2 and js), and CI runs its tests with TinyGo (D70). The package `walk`
-needs `os.Root`, which TinyGo does not have. The engine holds about 10 MB of
-rules in memory after its first call.
+needs `os.Root`, which TinyGo does not have. The engine holds about 4 MB in
+memory after its first call, most of it the rules.
 
 ## How it is tested
 
 The test module builds libmagic from the source of `file`, at the commit
-that the port follows, and compares the package with it, on 162 files and
-2,623 cut, damaged and compressed copies of them, with 14 combinations of
-flags, as bytes and as files. Every answer is the same, except 30 where a
+that the port follows, and compares the package with it, on 169 files and
+2,737 cut, damaged and compressed copies of them, with 14 combinations of
+flags, as bytes and as files. Every answer is the same, except 10 where a
 decoder of Go reads damaged compressed data in another way than the library
-of C. All 116 tests of `file` pass. `CONTRIBUTING.md` says how to run the tests.
+of C. All 123 tests of `file` pass. `CONTRIBUTING.md` says how to run the tests.
 
 ## Versions
 

@@ -24,7 +24,8 @@ from RAR 1.3 to RAR 7. It is under the Apache License 2.0.
      reports one failure. No piece reads without an error.
    - The writer gives the same bytes as rars with one thread, for each
      version, level and option. It copies the faults of rars too, with a
-     comment that names each one.
+     comment that names each one. `WriterOptions.Goroutines` packs on several
+     goroutines, and the bytes do not depend on their number.
 3. The use of memory has a bound. No size that an archive declares makes the
    reader take memory before the data arrives. The memory of PPMd grows in
    pieces of 1 MiB. This makes PPMd about 17% slower, and the maintainers

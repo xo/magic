@@ -49,6 +49,34 @@ If `file` 5.48 is on your `PATH`, `TestOracle` compares the MIME types of the
 package with it.
 Otherwise the test skips.
 
+Fuzz the reader of the rules, the engine and the API after you change them.
+Without `-fuzzminimizetime`, the fuzzer spends most of its time on making its
+inputs smaller:
+
+```bash
+go test -run '^$' -fuzz '^FuzzRules$' -fuzztime 5m -fuzzminimizetime 1x ./internal/engine
+```
+
+The other targets are `FuzzDetectors` and `FuzzDetect` in `internal/engine`,
+`FuzzCompile` and `FuzzUnmarshalTable` in `internal/rules`, and `FuzzDetect` in
+the root package.
+
+This command prints the coverage of statements of each package by its own
+tests. It is a report, and not a gate:
+
+```bash
+go test -cover ./...
+```
+
+The tests of the port are in the test module. This prints what they cover, by
+function:
+
+```bash
+cd test
+go test -coverpkg=github.com/xo/magic,github.com/xo/magic/internal/... -coverprofile=cover.out ./rules ./diff
+go tool cover -func=cover.out
+```
+
 ## The harness
 
 The test module in `test/` compares the package with libmagic, built from the

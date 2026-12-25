@@ -18,146 +18,93 @@ walker is next (D31).
 ## CI
 
 1. The `cross` job builds the targets that have no runner, such as
-   freebsd/amd64 and linux/arm, and runs nothing on them. Source: D47.
-
-## The package
-
-4. A `Result` comes from one walk of the engine for each of its forms (D46).
-   One walk that records every form would be about four times faster, and
-   must give the same answers to `TestAPIMatchesTheOracle`.
-5. `DetectFile` leaves out the extension and the Apple code of a file that is
-   not regular. libmagic, asked for them, reads a link as the file it points
-   to, and fails on a directory. Source: `ExampleDetectFile`, D47.
-
-6. A `sync.Pool` that reuses the buffers of a detection, as D42 expects. A
-   file of 7 MiB takes a new buffer of that size on each call. Source:
-   `docs/API.md`.
-
-7. The engine is about as fast as libmagic on most files, and slower on
-   text. Measured on 2026-11-15 on linux/amd64, one walk for the MIME type
-   took, with the cgo package of `v0.4.1` and with the port: 5.1 µs and
-   4.3 µs for a Word document, 20 µs and 26 µs for a GIF image, 35 µs and
-   37 µs for an XLSX file, 252 µs and 334 µs for random bytes, and 334 µs and
-   1.24 ms for UTF-8 text. Most of the time on text is in Go's `regexp`.
-   The port now converts the bytes at each offset to Latin-1 once for a
-   detection, not once for each rule (D44), which made text 13.5% faster, to
-   1.09 ms. The rest is the matching of `regexp` itself. Source: a benchmark
-   of both packages, D46.
+   freebsd/amd64 and linux/arm, and runs nothing on them. The tests pass on
+   linux/386, on js/wasm, and on linux/arm and linux/s390x with QEMU, without
+   `compress/rar` in the last three. Question 34 of `docs/PLAN.md` asks which
+   of them CI must run. Source: D47.
 
 ## The tests
-
-8. Some cases in `mimeTests` repeat. "kml 2.2" and "ogg" are each the
-   name of two cases, so `go test` reports the second one as `ogg#01`.
-   "rpm" has the same input as "rpm 1". "svg with comment prefix" has the
-   same input as "svg no xml header" and holds no comment. Source:
-   `magic_test.go`.
-9. Three items of the testing plan of `docs/PLAN.md` are not done. Source:
-   the testing plan, items 4 to 6.
-   - A test made for each feature of the rule format, so that every type,
-     relation and modifier runs at least once.
-   - Go fuzzing of the reader of the rules, the engine and each parser, for
-     panics and for limits on memory and time.
-   - A report of the coverage of statements for each package.
 
 10. `TestOracle` compares MIME types only with the `file` on `PATH`. The test
     module compares every output with the oracle, so this is a quick check,
     and not the gate.
+38. The tests cover 25% of the statements of `internal/engine/elf.go`,
+    because the corpus holds almost no ELF file. Make ELF files with notes,
+    sections and core dumps, and add them to the corpus. Source: the report of
+    the coverage of 2026-12-25.
 
 ## The port
 
 Phases 2 to 4 found these. None of them changes an answer of the gates.
 
-11. The decoders of Go do not name each fault of damaged compressed data as
-    the libraries of C do. zlib prints "invalid distance too far back" where
-    the port prints "data error", and libzstd and liblzma give other codes
-    for some damaged frames. `TestPortMatchesTheOracle` lists these answers
-    apart. A port of the error checks of inflate would close the zlib part.
-    Source: `inftrees.c` and `inflate.c` of zlib.
-12. The reason that libmagic prints after "Composite Document File V2
-    Document" can come from `errno` of an earlier step, because a stream of
-    length 0 sets no `errno`. The port does not copy this. Source:
-    `cdf_read_long_sector_chain` and `file_trycdf`.
-13. The oracle keeps one cookie for all questions. libmagic keeps the value
-    of the last rule and the levels of continuation in the cookie, and a
-    string compare reads past the end of a string. So an answer of libmagic
-    can depend on the question before it. The port starts each detection
-    from zero. No test has found a difference. Source: `ms_value` and `c.li`
-    in `file.h`.
-14. The decoded table holds every entry as a struct of 432 bytes, so a
-    program holds about 10.8 MB of rules in memory, as libmagic does. A
-    smaller form in memory would cost a change of the engine.
-15. The xz decoder gives the data of the first block of a cut stream, where
-    liblzma gives the data of every block that it reached.
-16. With `MAGIC_NO_COMPRESS_FORK`, file 5.48 refuses its libraries and still
-    runs outside programs. The port copies the first part and never runs a
-    program (D36, D45).
+11. The decoders of Go for bzip2 and zstd do not find each fault of damaged
+    data that the libraries of C find. The decoder of zstd rejects some blocks
+    that libzstd accepts, so the port prints "zstd error 20" where libzstd
+    finds a wrong checksum and prints 22. `compress/bzip2` differs on a few
+    Huffman tables. `TestPortMatchesTheOracle` lists these answers apart, and
+    `TestDamagedMatchesTheOracle` bounds them. The answers for gzip and zlib
+    are the same. Only decoders of our own would close the rest.
+15. For xz and lzma data that is cut short, the port can lack the last symbol
+    that liblzma gives. When the cut is in a chunk of LZMA2 that continues an
+    earlier chunk, it can lack more of that chunk, which holds at most 2 MiB.
+    The module that decodes the data holds these bytes back. For damaged
+    data and a limit that a program sets, the port can print "unxz error 9"
+    where liblzma stops at the limit before the damage, because the module
+    reads ahead.
+39. The port gives an error for three forms of a regular expression that glibc
+    accepts: `a)`, `(a|b){2}*` and `[a-Z]` with the flag `/c`. No rule of file
+    uses them. Source: D44.
 
 ## The packages for ivy
 
-18. No test reads a MOBI book that Mobipocket wrote, or a CHM file that the
-    compiler of Microsoft wrote. The tests read data that the compressors of
-    the tests wrote. cabextract and 7z read the CAB file and the CHM file of
-    `compress/lzx/testdata` as the decoder does. With a book with HUFF/CDIC
-    and a CHM file that the repository can hold, a test can compare the
-    decoders with the programs that write the formats. The limit of
-    64 phrases that hold one another, in `compress/huffcdic`, is not measured
-    on such a book either. Source: D61.
-20. `compress/lzx` does not decode LZX DELTA, the form of [MS-PATCH] with
-    windows over 2 MiB and matches over 257 bytes. Source: D61.
+18. No test reads a MOBI book that Mobipocket or KindleGen wrote, or a CHM
+    file that the compiler of Microsoft wrote. A test reads a book that
+    calibre wrote with PalmDOC. calibre read the book with HUFF/CDIC that the
+    tests wrote. The limit of 64 phrases that hold one another, in
+    `compress/huffcdic`, is not measured on a book of Mobipocket. Source: D61.
+20. No test reads LZX DELTA that a program of Microsoft wrote. The tests of
+    `compress/lzx` read the two examples of [MS-PATCH] and the data of their
+    own encoder. Source: D61, D80.
 22. No test of `cfb` reads a document with a thumbnail, or an encrypted
-    document, that Office wrote. The tests read property sets that the
-    writer of the tests made, and the summaries of the corpus, which have
-    no thumbnail. Source: D62.
-23. `cfb` decodes the text of four code pages. A string in another code
-    page, such as 932 for Japanese, keeps its bytes, and the program
-    converts them. Source: D62.
-24. `cfb` reads no value of type VT_ARRAY, and keeps its bytes. Source: D62.
-25. No test reads a DMG file that Apple wrote. The tests of `compress/lzfse`
-    read streams that the reference encoder wrote, and the tests of
-    `compress/adc` read chunks that the compressor of the tests wrote. With
-    a DMG file that the repository can hold, made by hdiutil with ADC and
-    with LZFSE, a test can compare the decoders with the chunks of Apple.
-    Source: D63.
+    document, that Office wrote. The tests read a thumbnail and an encrypted
+    document that LibreOffice wrote. Source: D62.
+23. `cfb` does not decode the text of the code pages with two bytes for a
+    character: 932, 936, 949 and 950. Such a string keeps its bytes, and the
+    program converts them. Source: D62, D80.
 26. The walker extracts `lzfse` with `compress/lzfse` (D68). It does not
     extract `dmg`, because dmg2img writes what it decodes from damaged
     chunks, and its build on Arch has no lzfse (D68). Source: D63, D68.
-27. No test of `container` reads a file that the programs of its formats
-    wrote, such as an XPS document of the XPS Document Writer, an APK of
-    the Android Gradle plugin or an AZW3 book of KindleGen. The tests read
-    the samples of D64 and the files that the tests write. With such files
-    that the repository can hold, a test can check the rules of D65 on
-    them. Source: D65.
+27. No test of `container` reads an XPS document of the XPS Document Writer,
+    an APK of the Android Gradle plugin or an AZW3 book of KindleGen. The
+    tests read books of calibre and an encrypted file of LibreOffice.
+    Source: D65.
 
 ## RAR archives
 
-28. No test compares the lock of RAR 1.3 to 4.x with an old `rar`.
-    Source: D75.
-29. rar 7.30 reports errors for a comment of a file in RAR 1.5 to 4.x that
-    `compress/rar` writes. rars writes the same bytes. Find a form that rar
-    accepts. Source: D76.
+28. No old `rar` tested the lock of RAR 1.3 to 4.x. rar 7.30 refuses to change
+    locked archives of RAR 1.5 to 4.x that `compress/rar` writes. It changes no
+    archive of RAR 1.3 at all. Source: D75.
 30. No test reads the streams and the access control lists that
     `compress/rar` writes with rar on Windows. rar on Linux skips them.
     Source: D76.
 31. A solid archive of RAR 1.3 or 1.5 at level 5, or at the default level, can
     hold a file that no program can unpack. The writer copies this fault of
-    rars. When rars fixes it, port the fix. Source: D74.
+    rars. rars still had it at commit `a88793b9` on 2026-12-25. When rars fixes
+    it, port the fix. Source: D74.
 32. No test makes the writer use distances over 4 GiB, which RAR 7 has. The
     writer needs about 22 GiB of memory for them. The reader was tested on
     2026-12-25 with an archive of rar 7.30. Source: D74.
-33. In a solid archive of RAR 2.0 to 4.x, a new file after `Writer.Copy`
-    starts a new stream. rar goes on from the files before it, so its archive
-    can be smaller. Source: D76.
 34. `compress/rar` skips the blocks of RAR 2.x for the streams and the access
     control lists of NTFS. No sample or public description of them was found.
     Source: D76.
-35. `Repair` cannot use an encrypted recovery record of RAR 2.9 to 4.x, or
-    make an archive of these formats again if its headers are encrypted.
-    Source: D76.
-36. `Repair` fails in one known case where rar works: a recovery record of
-    RAR 2.0 to 4.x, with missing bytes and a damaged part in one group of
-    parity. Source: D76.
-37. `compress/rar` packs on one thread. rar and rars can use several, and
-    rars then writes other bytes for some archives. Source: D74.
+35. If the checksums of the sectors in a recovery record of RAR 2.0 to 4.x are
+    damaged, `Repair` can fail where rar works. Source: D76.
+37. With `WriterOptions.Goroutines`, some work of `compress/rar` still runs on
+    one goroutine: the match search of RAR 5 and 7 from level 3, single files
+    and solid archives of RAR 1.3 to 2.0, the encryption, the checksums and the
+    recovery record. rars searches the matches of RAR 5 on several threads
+    (`shared_tree.rs`), with the same bytes. One program file in RAR 2.9 at
+    level 1 or 3 can take up to 20% longer with two goroutines. Source: D74.
 
 ## The binary walker
 
@@ -169,69 +116,66 @@ offset, and extract them. It comes after the port of libmagic is finished
 Phases W1 to W5 of D52 ported the 111 signatures of binwalk 3, in the
 packages under `walk/format/`. D60 moved the walker to binwalk-ng, the fork
 that is maintained, with its 114 signatures and its fixes, and with no new
-decoder. D68 lets it use the decoders of `compress/` that exist. The walker
-extracts 51 of the 52 formats that binwalk-ng extracts with its own code,
-and 15 of the 24 formats that it extracts with programs. binwalk-ng added
-`minifs` on 2026-11-20, its 115th signature. The three gates in `test/diff`
-give the same matches, files and walks as binwalk-ng on 2373 inputs, and a
-test for each file system and archive compares its files with a tool or with
-the tree that made it. These are left:
+decoder. D68 lets it use the decoders of `compress/` that exist, and D79 lets
+it have new ones. The walker extracts every format that binwalk-ng extracts
+with its own code, and 22 of the 24 formats that it extracts with programs.
+binwalk-ng added `minifs` on 2026-11-20, its 115th signature. The three gates
+in `test/diff` give the same matches, files and walks as binwalk-ng on 2559
+inputs, except for the cases that `docs/WALKER.md` lists. A test for each file
+system and archive compares its files with a tool or with the tree that made
+it. These are left:
 
-1. Formats that the walker finds and does not extract:
-   - `qnx_ifs`, which binwalk-ng extracts with a crate of its own. It needs
-     decoders that `compress/` does not have (D60, D68). A bare QNX imagefs,
-     and an image that is not compressed, need no decoder.
-   - `arj`, `apfs` and `efigpt`, which binwalk-ng extracts with 7z.
-     binwalk-ng runs 7z again on all the data to the end of the file when
-     the first run fails, so it extracts `arj` now.
-   - `ntfs`, `dmg`, `linux_kernel`, `pchrom`, `uefi_capsule` and
-     `uefi_pi_volume`, which binwalk-ng extracts with other programs.
-     dmg2img keeps what it decodes from damaged data, so the walker cannot
-     write its bytes (D68).
-2. Parts of formats that the walker does not extract: 7-Zip with AES or
-   the filter RISCV; cab with Quantum. The walker reads SquashFS 1.x,
-   2.x and 3.x in both byte orders, with each decompressor that sasquatch
-   tries, in its order: gzip, lzo, lz4, xz, zstd, LZMA, and the LZMA of
-   vendors (adaptive, Broadcom and DD-WRT). sasquatch skips a file whose
-   data it cannot decompress, or stops, as the timing of its threads
-   decides. The walker skips the file once a decompressor other than gzip
-   worked, and stops otherwise. Thus the gate runs binwalk-ng again when its
-   SquashFS files differ. The walker decodes
-   7-Zip with PPMd, and with the filters BCJ, BCJ2, ARM, ARMT, ARM64, PPC,
-   SPARC, IA64 and Delta. binwalk-ng does not find lz4 in the legacy frame,
-   because its signature has only the magic of the frame format. Thus the
-   walker does not decode the legacy frame either.
-3. On damaged LZMA data, 7z writes what it decoded before the error. The
-   walker writes nothing for a stream with an error, so the extraction gate
-   accepts fewer members on a damaged copy of `7zip` or `xz` data. To write
-   the same bytes, the walker needs a decoder that stops where 7z stops.
+1. The walker finds `dmg` and `linux_kernel` and does not extract them.
+   dmg2img keeps what it decodes from damaged data, so the walker cannot write
+   its bytes (D68). vmlinux-to-elf guesses the architecture, the tables and the
+   base address of a kernel, and its code is under the GPL. To write the same
+   file, the walker needs each of these guesses.
+2. A GPT disk with one partition. 7z opens the partition as an archive, and
+   writes its files. The walker does so for APFS. For another file system that
+   7z opens, it writes nothing.
+3. sasquatch skips a file whose data it cannot decompress, or stops, as the
+   timing of its threads decides. When binwalk-ng gives no file, the gate
+   compares with `sasquatch -ignore-errors`, which always gives the same files.
+   On damaged tables of SquashFS 4.0, about 1 in 65 changed bytes still gives
+   other files. Most of these are values of xattrs, or memory that sasquatch
+   did not set.
+4. In ZIP, the walker decodes only the methods stored and deflate. 7z decodes
+   more, such as BZip2, LZMA and Deflate64. The walker writes an empty file for
+   them. In 7-Zip, it has no Deflate64, and in xz no filter RISC-V. Of 2000
+   copies of the ZIP samples with up to 3 damaged bytes, 1 gives other files
+   than 7z.
 5. cabextract searches the carved file for every cabinet, so on the run
    over the data to the end of the input it can extract a later cabinet
    into the folder of a damaged one. The walker reads only the cabinet at
    the offset. Some checks of the header in libmspack, such as on
-   `cbCabinet`, are not known.
-6. lzop, unyaffs, ubireader and tsk_recover are not installed,
-   so no test compares the walker with them. The tests compare with the
-   tree that made each image, and with mksquashfs, unsquashfs, 7z,
-   cabextract and lz4 where they are installed. Where sasquatch is
-   installed, `TestWalkExtractsAsBinwalk` compares SquashFS with binwalk-ng,
-   which runs it.
+   `cbCabinet`, are not known. 7z does the same: when it cannot open an
+   archive, it can extract a later one. The extraction gate counts these
+   apart. With cabextract, 9 of 480 damaged copies of the cab samples differ.
+6. No tool that makes JFFS2, UBI, UBIFS, YAFFS or romfs images is installed,
+   so the tests write these images in Go. dmg2img is not installed. CI has none
+   of the programs, so these tests skip there.
 7. `FuzzWalk` in `walk/format/all` fuzzes every format with the walk of
-   members. On 2026-12-25, runs of 200 seconds in all made 263,971 calls, and
-   found no panic and no input over 5 seconds. Give it the flag
+   members. On 2026-12-25, 45 runs of 50 seconds made 953,455 calls, and found
+   no panic and no input over 5 seconds. Give it the flag
    `-fuzzminimizetime 1x`. Without it, the fuzzer spends most of its time on
    making its new inputs smaller. CI runs only its seeds.
-8. Under a heavy load, sasquatch fails more often, and binwalk-ng can exit
-   before its worker starts. The clients retry, and the extraction gate
-   runs each input that differs once more, alone, but not without limit.
+8. Under a heavy load, binwalk-ng can exit before its worker starts. The
+   clients retry, and the extraction gate runs each input that differs once
+   more, alone, but not without limit.
 9. delink tries the keys of the format DLK in the order of a HashMap of
-   Rust, which is random, and the walker in the order of their names. No
-   sample of `dlke`, `dkbs` or `encfw` decrypts yet.
+   Rust, which is random, and the walker in the order of their names.
 10. binwalk-ng uses rars 0.13.4, and `compress/rar` ports a later version.
     When a damaged header of RAR 2.0 gives a file too large a size, the
     walker extracts the archive and binwalk-ng does not. `TestWalkRAR` counts
     these apart. When binwalk-ng updates rars, remove `endsEarly` from the
     test.
+11. APFS was not compared with 7z on a container with a real snapshot, on a
+    sealed system volume, or on blocks other than 4096 bytes.
+12. The walker extracts a UEFI image with LZMA data only when the program
+    imports `compress/xz`. `walk/internal/lzma` could remove this limit.
+13. No test reads an NTFS image that Windows made, or damaged NTFS images with
+    records of 4096 bytes. New kinds of damage can still show a difference from
+    tsk_recover.
 
 Before the work started, on 2026-11-15, the three models of the plan said
 this:

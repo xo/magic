@@ -1,6 +1,6 @@
 # D60. The walker follows binwalk-ng
 
-Status: Decided. Amends D49. Amends D59. Amended by D68.
+Status: Decided. Amends D49. Amends D59. Amended by D68. Amended by D79.
 
 The maintainers decided on 2026-11-16 that the walker follows binwalk-ng.
 

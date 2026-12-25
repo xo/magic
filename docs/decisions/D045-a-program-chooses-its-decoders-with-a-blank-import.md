@@ -44,7 +44,7 @@ The reasons:
 D38 measures a program without decoders. A decoder that a program imports
 counts against its own size, and the list above gives each one.
 
-The decoders of Go do not name each fault of damaged data as the libraries
-of C do. For example, zlib prints "invalid distance too far back", where the
-port prints "data error". `TestPortMatchesTheOracle` counts these answers
+`compress/zlib` names each fault of damaged data as zlib does. The decoders of
+bzip2, xz and zstd do not find each fault that the libraries of C find.
+`TestPortMatchesTheOracle` counts these answers
 apart and lists them. `docs/BACKLOG.md` holds the item.

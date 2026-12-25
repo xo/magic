@@ -84,13 +84,11 @@ binwalk-ng has 115 signatures: the 111 of binwalk 3, and `eva`,
 extract them. In the tables, "binwalk-ng" means that its own code extracts
 the format, a program name means that program extracts it, and "none" means
 that binwalk-ng only finds it. A short signature has "(short)" after its
-name. The walker extracts every format of binwalk-ng's own code but
-`qnx_ifs`, which needs decoders that the walker does not have (D60). It
+name. The walker extracts every format of binwalk-ng's own code. It
 decodes `lzfse` with `compress/lzfse`, reads `rar` with `compress/rar`, and
-decodes the chunks of `minifs` with `compress/xz` (D68). It also extracts 14
-of the 23 formats of the programs. It does not extract `arj`, `apfs`,
-`efigpt`, `ntfs`, `dmg`, `linux_kernel`, `pchrom`, `uefi_capsule` and
-`uefi_pi_volume`.
+decodes the chunks of `minifs` with `compress/xz` (D68). It also extracts 21
+of the 23 formats of the programs. It does not extract `dmg` and
+`linux_kernel`.
 
 Compressed data:
 
@@ -107,9 +105,9 @@ Archives:
 
 | Signature | Extractor |
 | --- | --- |
-| `zip`, `7zip`, `cpio`, `arj` | `7z`. The walker has no decoder for `arj` |
+| `zip`, `7zip`, `cpio`, `arj` | `7z`. The walker decodes `arj` with `compress/arj` (D79) |
 | `tarball`, `dahua_zip` (a zip file with a changed header) | binwalk-ng |
-| `cab` | `cabextract`. The walker reads the folders that are stored, or compressed with MSZIP or LZX. It decodes LZX with `compress/lzx`, as one stream over the blocks of a folder, as cabextract reads it (D68). It has no decoder of Quantum |
+| `cab` | `cabextract`. The walker reads the folders that are stored, or compressed with MSZIP, LZX or Quantum. It decodes LZX with `compress/lzx`, as one stream over the blocks of a folder, as cabextract reads it (D68), and Quantum with `compress/quantum` (D79) |
 | `rar` | binwalk-ng, with the crate `rars` and no password. The walker reads it with `compress/rar`, a port of `rars` (D68). As in binwalk-ng, a link gives no file, and one file that fails makes the extraction fail. The walker stops at a link of RAR 1.5 to 4 with a target of 16 MiB or more, a limit that `rars` does not have |
 | `deb` | none |
 
@@ -119,15 +117,15 @@ File systems and disk images:
 | --- | --- |
 | `squashfs` | `sasquatch`, which reads the variants of vendors |
 | `cramfs`, `iso9660` | `7z` |
-| `apfs`, `efigpt` | `7z`. The walker only finds them |
+| `apfs`, `efigpt` | `7z`. A hole in a file of APFS has the first blocks of the image, as 7z writes it. A GPT disk with one partition gives the files of an APFS container, and nothing for another file system that 7z opens |
 | `jffs2` | binwalk-ng, with the crate `jeffers`. The walker translates the parts of jeffers that binwalk-ng calls. It stops an extraction that decodes more than 256 MiB, a limit that jeffers does not have |
 | `yaffs` | `unyaffs` |
 | `ubi` | `ubireader_extract_images` |
 | `ubifs` | `ubireader_extract_files` |
-| `ext`, `fat` (short), `ntfs` | `tsk_recover`, of The Sleuth Kit |
+| `ext`, `fat` (short), `ntfs` | `tsk_recover`, of The Sleuth Kit. The behavior for `ntfs` was found by running tsk_recover 4.15.0 |
 | `romfs`, `mbr` (short), `android_sparse` | binwalk-ng |
 | `minifs` (TP-Link) | binwalk-ng, with liblzma. The walker decodes its chunks of xz and LZMA with `compress/xz` (D68) |
-| `qnx_ifs` | binwalk-ng, with the crate `qnx-ifs`. The walker only finds it |
+| `qnx_ifs` | binwalk-ng, with the crate `qnx-ifs`. The walker translates the crate, and decodes UCL with `compress/ucl` (D79) |
 | `dmg` | `dmg2img`. The walker only finds it, because dmg2img keeps what it decodes from damaged data (D68) |
 | `btrfs`, `logfs`, `luks`, `qcow` (short) | none |
 
@@ -137,8 +135,8 @@ Kernels, boot loaders and the headers of firmware:
 | --- | --- |
 | `uimage`, `trx`, `dtb`, `jboot_sch2`, `wince`, `vxworks_symtab`, `mh01`, `csman` (short), `matter_ota` (short), `autel`, `dms`, `eva`, `program_store`, `srecord`, `srecord_generic` (short) | binwalk-ng |
 | `encfw` (short), `encrpted_img` (short), `dlink_tlv`, `dlink_fw`, `dlke`, `shrs`, `dkbs`, `openssl` | binwalk-ng, which decrypts them with keys that are known for each vendor |
-| `linux_kernel` | `vmlinux-to-elf` |
-| `uefi_pi_volume`, `uefi_capsule`, `pchrom` | `uefi-firmware-parser` |
+| `linux_kernel` | `vmlinux-to-elf`. The walker only finds it |
+| `uefi_pi_volume`, `uefi_capsule`, `pchrom` | `uefi-firmware-parser`. The walker uses `walk/internal/uefi`, a port of version 1.16. It decodes EFI and Tiano data with `compress/tiano`, and LZMA with `compress/xz` when the program imports it (D79) |
 | `uboot`, `linux_boot_image`, `linux_arm_zimage`, `linux_arm64_boot_image`, `android_bootimg`, `wind_kernel`, `ecos`, `cfe`, `seama`, `tplink`, `tplink_rtos`, `chk`, `dlob`, `packimg`, `binhdr`, `rtk` (short), `jboot_arm`, `jboot_stag` | none |
 
 Images, documents and executables:
@@ -412,9 +410,8 @@ The walker follows binwalk-ng as the port follows libmagic (D49, D60):
    folder of each match with the members of the walker: the path, the type,
    the bytes, the target of a link and the bit of execution. It covers the
    formats that binwalk-ng extracts with its own code, and the formats that
-   it extracts with 7z, sasquatch and cabextract, when they are installed.
-   The walker does not extract QNX IFS, which binwalk-ng decodes with a crate
-   of its own (D60), so the gate leaves it out.
+   it extracts with a program that is installed. `TestWalkQNX` compares images
+   of QNX IFS with each compression.
    `TestWalkDecodes` and the tests of
    `walk/format/archive` check them against data that Go makes. The walker
    decodes lzfse with `compress/lzfse` and rar with `compress/rar`, and the
@@ -436,7 +433,11 @@ The walker follows binwalk-ng as the port follows libmagic (D49, D60):
    `TestWalkSevenZip`, `TestWalkLZ4`, `TestWalkLZOP`, `TestWalkCompressd` and
    the tests of `walk/format/archive` check the archives and the compressed
    formats against 7z, cabextract and lz4, or against writers in Go. Each
-   test skips when its tool is missing. `FuzzWalk` in `walk/format/all`
+   test skips when its tool is missing. `compareBinwalk` gives each image that
+   these tests make, and damaged copies of it, to binwalk-ng and to the
+   walker. `TestWalkARJ`, `TestWalkEFIGPT`, `TestWalkAPFS`,
+   `TestWalkDamagedLZMA` and `TestWalkDamagedArchives` make and damage files,
+   and compare them with binwalk-ng. `FuzzWalk` in `walk/format/all`
    fuzzes every format.
 7. The corpus, from `corpus.Walk`, holds the files of the gates of the port,
    the samples of binwalk-ng, the samples in `test/corpus/testdata/walk/`,
@@ -445,7 +446,7 @@ The walker follows binwalk-ng as the port follows libmagic (D49, D60):
 8. Each parser is fuzzed, in a later step. A parser reads hostile bytes, and
    must not panic or read past its limits.
 
-Ten things of binwalk-ng need care in the gates:
+Twelve things of binwalk-ng need care in the gates:
 
 1. binwalk 3 sorted its matches by offset and then by a random identifier,
    so of two matches of the same confidence at one offset, it kept a random
@@ -468,12 +469,11 @@ Ten things of binwalk-ng need care in the gates:
    load, because the timing of its threads decides it. The extraction gate
    runs binwalk-ng again up to six times when the files of an outside
    program differ. It then runs each input that still differs once more,
-   alone.
+   alone. When binwalk-ng gives no file, the gate runs
+   `sasquatch -ignore-errors`, which does not depend on the threads.
 7. On a damaged copy of LZMA data, 7z writes what it decoded before the
-   error. The walker writes nothing for a stream with an error, and has no
-   decoder that stops where 7z stops (D60). For a damaged copy of `7zip` or
-   `xz` data, the gate accepts members of the walker that are a part of the
-   members of binwalk-ng.
+   error. The walker does the same with `walk/internal/lzma`, and the gate
+   accepts no difference.
 8. binwalk-ng gives an xz stream that is not valid to 7z. Without 7z, it
    extracts nothing, and the gate does not compare such a stream.
 9. An extraction of binwalk-ng fails when every path that it wrote has a
@@ -485,9 +485,15 @@ Ten things of binwalk-ng need care in the gates:
     When a damaged header of RAR 2.0 gives a file too large a size,
     `compress/rar` takes the data up to the place where its checksum is
     right, and rars 0.13.4 fails. `TestWalkRAR` counts these archives apart.
+11. binwalk-ng prints no analysis for a path that is not valid UTF-8. The
+    client renames such a file before it runs binwalk.
+12. When 7z cannot open an archive, binwalk-ng runs it again on the data to
+    the end of the input, and 7z can extract a later archive. The gate accepts
+    this only when the walker gives no file, and counts it.
 
 The gate compares the files of an outside program only when that program
-is installed: 7z, sasquatch and cabextract. The other programs of the
+is installed: 7z, sasquatch, cabextract, lzop, unyaffs, ubireader,
+tsk_recover and uefi-firmware-parser. The other programs of the
 tables have no counterpart in the walker.
 
 ## The order of the work
@@ -504,12 +510,12 @@ phase W4 are the least sure.
 | W4 | the other file systems of firmware | `cramfs`, `jffs2`, `yaffs`, `ubi`, `ubifs`, `iso9660`, `fat`, `ext` | 10 to 20 |
 | W5 | the formats that binwalk decrypts or changes, and the rest | `encfw` and the others with keys, `7zip`, `cab`, `lz4`, `lzop`, `uefi_*`, `srecord`, `linux_kernel` | 5 to 10 |
 
-`ntfs`, `apfs`, `dmg`, `qnx_ifs`, `arj` and `efigpt` stay "find only"
-until a maintainer asks for them. Each one is a large parser, or needs a
-decoder that Go does not have. D60 adds no decoder. D68 lets the walker use
-the decoders of `compress/` that exist: `lzfse`, `rar` and the LZX of `cab`
-now extract. `dmg` stays "find only", because the walker cannot write the bytes
-that dmg2img writes from damaged data.
+`dmg` and `linux_kernel` stay "find only". D60 added no decoder. D68 lets the
+walker use the decoders of `compress/` that exist: `lzfse`, `rar` and the LZX
+of `cab` now extract. D79 lets the walker have new decoders. `dmg` stays "find
+only", because the walker cannot write the bytes that dmg2img writes from
+damaged data. `linux_kernel` does too, because vmlinux-to-elf guesses the
+architecture, the tables and the base address of a kernel.
 
 ## The answers
 

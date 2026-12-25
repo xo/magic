@@ -1,6 +1,6 @@
 # D68. The walker uses the decoders of compress
 
-Status: Decided. Amends D60.
+Status: Decided. Amends D60. Amended by D79.
 
 A maintainer decided on 2026-11-20 that the walker uses the decoders of
 `compress/` that exist. The walker writes no new decoder.
@@ -35,8 +35,8 @@ needs these formats too.
    reads it.
    `test/corpus/testdata/walk/cab-4.bin` holds
    `compress/lzx/testdata/sample.cab`, with the checksums of its blocks set.
-   A folder of Quantum still fails, because `compress/` has no decoder of
-   Quantum.
+   A folder of Quantum failed, because `compress/` had no decoder of Quantum.
+   D79 added one, `compress/quantum`.
 3. `rar`. The walker reads the archive with `compress/rar` (D74), as
    binwalk-ng reads it with the crate rars. The extraction gate and
    `TestWalkRAR` compare the files. This came on 2026-12-25, after

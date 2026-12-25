@@ -69,6 +69,8 @@ func TestWalkLZOP(t *testing.T) {
 		lzExpect(t, "lzop", lzopFile(exp, tt.name, tt.flags, 16<<10), 0x123, tt.file, exp)
 	}
 	if _, err := exec.LookPath("lzop"); err == nil {
+		// binwalk needs two blocks, and lzop writes blocks of 256 KiB.
+		exp := lzText(t, 600<<10)
 		dir := t.TempDir()
 		in := filepath.Join(dir, "walk.txt")
 		if err := os.WriteFile(in, exp, 0o644); err != nil {

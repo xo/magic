@@ -399,6 +399,7 @@ func (w *Writer) forServices(e *entry) *Writer {
 	s.entries = e.services
 	s.opts.Solid, s.opts.SolidByVolume, s.opts.Dictionary = false, false, 0
 	s.opts.Coding, s.opts.Filter = CodingAuto, Filter{}
+	s.gang = nil // The goroutines are busy with the files.
 	for _, service := range s.entries {
 		service.mtime = e.mtime
 	}

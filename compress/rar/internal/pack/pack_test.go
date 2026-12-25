@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/xo/magic/compress/rar/internal/gang"
 	"github.com/xo/magic/compress/rar/internal/unpack"
 )
 
@@ -358,14 +359,20 @@ func TestGolden(t *testing.T) {
 				t.Skip("the race detector is on")
 			}
 			files := contents(c.files)
-			_, out, err := packAll(c.opts, files)
-			if err != nil {
-				t.Fatalf("expected no error, got: %v", err)
+			for _, n := range []int{1, 3} {
+				if n == 1 && !slowTests || n == 3 && slowTests && c.isSlow() {
+					continue // The race detector needs only the goroutines.
+				}
+				c.opts.Gang = gang.New(n)
+				_, out, err := packAll(c.opts, files)
+				if err != nil {
+					t.Fatalf("expected no error, got: %v", err)
+				}
+				if got := digest(out.results, out.data); got != golden[c.name()] {
+					t.Errorf("%d goroutines: expected %q, got: %q", n, golden[c.name()], got)
+				}
+				checkUnpacked(t, c.opts.Format, out, files)
 			}
-			if got := digest(out.results, out.data); got != golden[c.name()] {
-				t.Errorf("expected %q, got: %q", golden[c.name()], got)
-			}
-			checkUnpacked(t, c.opts.Format, out, files)
 		})
 	}
 }

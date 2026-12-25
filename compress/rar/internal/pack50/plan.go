@@ -11,6 +11,8 @@ package pack50
 import (
 	"errors"
 	"math/bits"
+
+	"github.com/xo/magic/compress/rar/internal/gang"
 )
 
 // Search tells what filters a Packer uses.
@@ -40,6 +42,9 @@ type Options struct {
 	// Search and Filter choose the filters. A solid archive has no named one.
 	Search Search
 	Filter Filter
+	// Gang has the goroutines that the Packer can use, or is nil. The packed
+	// bytes are the same with any number of them.
+	Gang *gang.Gang
 }
 
 // DefaultLevel is the level of rars when none is given.

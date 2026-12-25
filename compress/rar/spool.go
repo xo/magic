@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 )
 
 // TempFile is a file that a Writer keeps data in for a while. An *os.File is
@@ -19,8 +20,9 @@ type TempFile interface {
 const spoolChunk = 64 << 10
 
 // storage gives the spools of a Writer their memory, and temporary files once
-// that is used up.
+// that is used up. Spools on several goroutines can share it.
 type storage struct {
+	mu   sync.Mutex
 	free int64 // The bytes of memory that are left.
 	dir  string
 	open func() (TempFile, error) // The hook of the caller, or nil.
@@ -35,8 +37,29 @@ func newStorage(o *WriterOptions) *storage {
 	return &storage{free: max(free, 0), dir: o.TempDir, open: o.TempFile}
 }
 
-// file opens a temporary file.
+// take takes n bytes of memory, and tells whether there were enough.
+func (s *storage) take(n int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n > s.free {
+		return false
+	}
+	s.free -= n
+	return true
+}
+
+// give gives n bytes of memory back.
+func (s *storage) give(n int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.free += n
+}
+
+// file opens a temporary file. The hook of the caller never has two calls at the
+// same time.
 func (s *storage) file() (TempFile, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.open != nil {
 		return s.open()
 	}
@@ -86,14 +109,12 @@ func (p *spool) Write(b []byte) (int, error) {
 
 // grow takes memory for n chunks, and tells whether there was enough.
 func (p *spool) grow(n int) bool {
-	need := int64(n-len(p.chunks)) * spoolChunk
-	if need > p.s.free {
+	if !p.s.take(int64(max(n-len(p.chunks), 0)) * spoolChunk) {
 		return false
 	}
 	for len(p.chunks) < n {
 		p.chunks = append(p.chunks, make([]byte, spoolChunk))
 	}
-	p.s.free -= max(need, 0)
 	return true
 }
 
@@ -109,7 +130,7 @@ func (p *spool) spill() error {
 			return err //nolint:wrapcheck // the error of the reader or the output, as it is
 		}
 	}
-	p.s.free += int64(len(p.chunks)) * spoolChunk
+	p.s.give(int64(len(p.chunks)) * spoolChunk)
 	p.chunks = nil
 	return nil
 }
@@ -156,7 +177,7 @@ func (p *spool) writeTo(w io.Writer, off, n int64) error {
 
 // Close gives the memory back, or closes the temporary file.
 func (p *spool) Close() error {
-	p.s.free += int64(len(p.chunks)) * spoolChunk
+	p.s.give(int64(len(p.chunks)) * spoolChunk)
 	p.chunks, p.size = nil, 0
 	if p.file == nil {
 		return nil

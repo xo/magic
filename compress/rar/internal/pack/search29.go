@@ -14,7 +14,9 @@ import (
 	"crypto/sha256"
 	"math/bits"
 	"slices"
+	"sync"
 
+	"github.com/xo/magic/compress/rar/internal/gang"
 	"github.com/xo/magic/compress/rar/internal/match"
 )
 
@@ -103,6 +105,7 @@ type filterSearch29 struct {
 	effort     effort29
 	repeats    *farRepeats
 	piece      int
+	gang       *gang.Gang
 }
 
 func newFilterSearch29(offset int64, o options29, effort effort29, repeats *farRepeats, piece int) *filterSearch29 {
@@ -246,17 +249,23 @@ func (s *filterSearch29) screen(data []byte, o options29) ([]Filter, error) {
 	var kept []Filter
 	var best Filter
 	smallest := 0
-	for _, f := range s.kinds(data) {
+	kinds := s.kinds(data)
+	sizes := make([]int, len(kinds))
+	err = s.gang.Each(len(kinds), func(i int) error {
 		// The offset of the sample is left out, as in rars. Only the filter of
 		// Itanium code can tell.
-		filtered, err := s.filtered(sample, 0, whole(f, len(sample)))
+		filtered, err := s.filtered(sample, 0, whole(kinds[i], len(sample)))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		n, err := s.size(filtered, nil, screen)
-		if err != nil {
-			return nil, err
-		}
+		sizes[i], err = s.size(filtered, nil, screen)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i, f := range kinds {
+		n := sizes[i]
 		if !screenWins(n, baseline) {
 			continue
 		}
@@ -723,40 +732,37 @@ func (s *filterSearch29) choose(data []byte, o options29) ([]filterSpan, []byte,
 	if err != nil || len(finalists) == 1 {
 		return finalists[0], nil, err
 	}
-	var best []filterSpan
-	var packed []byte
-	for i, specs := range finalists {
-		b, err := s.encode(data, specs, o)
-		if err != nil {
-			return nil, nil, err
-		}
-		if i == 0 || len(b) < len(packed) {
-			best, packed = specs, b
-		}
+	type coded struct {
+		specs  []filterSpan
+		packed []byte
 	}
-	return best, packed, nil
+	best, err := try(s.gang, len(finalists), func(i int) (coded, int, error) {
+		b, err := s.encode(data, finalists[i], o)
+		return coded{finalists[i], b}, len(b), err
+	})
+	return best.specs, best.packed, err
 }
 
 // pieceFilters gives the filters of a long part of a member, which starts at
 // offset. It searches a piece at a time.
-func pieceFilters(data []byte, offset int64, o options29, effort effort29) ([]filterRange, error) {
+func pieceFilters(g *gang.Gang, data []byte, offset int64, o options29, effort effort29) ([]filterRange, error) {
 	parse := o
 	parse.passes = 0
 	repeats := newFarRepeats(data, searchPiece, o.maxDistance)
-	var out []filterRange
-	for start := 0; start < len(data); start += searchPiece {
+	pieces := make([][]filterRange, (len(data)+searchPiece-1)/searchPiece)
+	err := g.Each(len(pieces), func(i int) error {
+		start := i * searchPiece
 		piece := data[start:min(start+searchPiece, len(data))]
 		if !searchApplies(piece) || effort.skips(piece) {
-			continue
+			return nil
 		}
-		s := newFilterSearch29(offset+int64(start), o, effort, repeats, start/searchPiece)
+		s := newFilterSearch29(offset+int64(start), o, effort, repeats, i)
+		s.gang = g
 		found, _, err := s.choose(piece, parse)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, s.ranges(found, 0)...)
-	}
-	return out, nil
+		pieces[i] = s.ranges(found, 0)
+		return err
+	})
+	return slices.Concat(pieces...), err
 }
 
 // textScore counts the bytes of samples that are text.
@@ -899,6 +905,7 @@ func planeBits(data []byte, channels int) float64 {
 type farRepeats struct {
 	data         []byte
 	piece, reach int
+	mu           sync.Mutex
 	pieces       [4][]pieceRepeats
 }
 
@@ -920,15 +927,22 @@ func (f *farRepeats) matter(piece, channels int, within bool) bool {
 	if !within && len(f.data) <= f.piece {
 		return false
 	}
-	if f.pieces[channels-1] == nil {
-		f.pieces[channels-1] = f.count(channels)
-	}
-	found := f.pieces[channels-1][piece]
+	found := f.of(channels)[piece]
 	n := found.across
 	if within {
 		n += found.within
 	}
 	return n > found.size/(repeatsMatter<<sampledBits)
+}
+
+// of gives the counts of each piece. Several goroutines can ask.
+func (f *farRepeats) of(channels int) []pieceRepeats {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.pieces[channels-1] == nil {
+		f.pieces[channels-1] = f.count(channels)
+	}
+	return f.pieces[channels-1]
 }
 
 func (f *farRepeats) count(channels int) []pieceRepeats {

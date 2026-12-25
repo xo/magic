@@ -2,5 +2,5 @@
 
 package pack
 
-// The race detector makes the coders slow, and they have no goroutines.
+// The race detector makes the coders slow.
 func init() { slowTests = false }

@@ -741,7 +741,7 @@ func (w *Writer) plan50() (pack50.Options, error) {
 	if err != nil {
 		return o, &faultError{kind: ErrOption, err: err}
 	}
-	o.Dict = p.Dict()
+	o.Dict, o.Gang = p.Dict(), w.gang
 	return o, nil
 }
 

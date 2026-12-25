@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/xo/magic/compress/rar/internal/codec"
+	"github.com/xo/magic/compress/rar/internal/gang"
 )
 
 // source makes the bytes of the samples. It gives the same ones on each
@@ -213,16 +214,22 @@ func TestPackMatchesRars(t *testing.T) {
 			t.Parallel()
 			members := test.members()
 			if raced && (test.options.Level > 3 || len(members[0]) != 0) {
-				t.Skip("the race detector is slow, and a Packer starts no goroutine")
+				t.Skip("the race detector is slow")
 			}
-			k, p, err := pack(test.options, members)
-			if err != nil {
-				t.Fatalf("expected no error, got: %v", err)
+			for _, n := range []int{1, 3} {
+				if n == 1 && raced {
+					continue // The race detector needs only the goroutines.
+				}
+				test.options.Gang = gang.New(n)
+				k, p, err := pack(test.options, members)
+				if err != nil {
+					t.Fatalf("expected no error, got: %v", err)
+				}
+				if got := p.sum(); got != test.sum {
+					t.Errorf("%d goroutines: expected %s, got: %s", n, test.sum, got)
+				}
+				p.check(t, k, members)
 			}
-			if got := p.sum(); got != test.sum {
-				t.Errorf("expected %s, got: %s", test.sum, got)
-			}
-			p.check(t, k, members)
 		})
 	}
 }

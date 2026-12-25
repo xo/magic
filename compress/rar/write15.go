@@ -454,11 +454,11 @@ func (w *Writer) write15() (err error) {
 }
 
 // packer15 packs the entries of RAR 1.3 to 4.x. Every solid group has the same
-// options.
+// options, but for the dictionary of one that goes on after a copy.
 type packer15 struct {
 	*Writer
 	plan      pack.Options
-	dictFlags uint16
+	dictFlags uint16 // The dictionary of the group, for the headers.
 }
 
 // newPacker makes the packer of RAR 1.3 to 4.x.
@@ -474,15 +474,23 @@ func (w *Writer) newPacker() (*packer15, error) {
 	if err != nil {
 		return nil, &faultError{kind: ErrOption, err: err}
 	}
-	o.Dict = p.Dict()
+	o.Dict, o.Gang = p.Dict(), w.gang
 	return &packer15{Writer: w, plan: o, dictFlags: p.DictFlags()}, nil
 }
 
 // pack packs every entry into out. keep writes a copy between two solid groups.
 func (p *packer15) pack(out pack.Output, volume func() (now, began int), keep func(i int) error) error {
 	g := &grouper{Writer: p.Writer, volume: volume, keep: keep}
-	g.pack = func(members []int, _ *File, next func(i int) error) error {
-		return p.packGroup15(p.plan, members, out, next)
+	g.pack = func(members []int, after *File, next func(i int) error) error {
+		k, err := p.newPacker15(p.plan, members)
+		if err == nil && after != nil {
+			k, err = p.goOn(k, members, after)
+		}
+		if err != nil {
+			return err
+		}
+		p.dictFlags = k.DictFlags()
+		return p.packGroup15(k, members, out, next)
 	}
 	return g.run()
 }

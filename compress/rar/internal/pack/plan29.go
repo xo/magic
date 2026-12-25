@@ -9,6 +9,7 @@ package pack
 
 import (
 	"io"
+	"slices"
 )
 
 // lz29 codes bytes alone as matches.
@@ -58,6 +59,9 @@ func (p *Packer) codeWhole(src io.ReaderAt, size int64, c *chain) ([]byte, error
 	if err != nil {
 		return nil, err
 	}
+	if c != nil && len(c.rar29.lead) != 0 {
+		packed, c.rar29.lead = slices.Concat(c.rar29.lead, packed), nil
+	}
 	if int64(len(packed)) >= size && (c == nil || size >= minStore) {
 		if c != nil {
 			p.reset(c)
@@ -96,27 +100,21 @@ func (p *Packer) codeChained(data []byte, e *encoder29) ([]byte, error) {
 // packPPMdAlone codes bytes with the best model, which can have a named
 // filter.
 func (p *Packer) packPPMdAlone(data []byte, filtered bool) ([]byte, error) {
-	var best []byte
-	for i, size := range p.models {
+	return try(p.opts.Gang, len(p.models), func(i int) ([]byte, int, error) {
 		var out []byte
 		j := &ppmdJob{
 			size: int64(len(data)), matches: true, maxDistance: p.options29().maxDistance,
-			of: size, hold: true,
+			of: p.models[i], hold: true,
 		}
 		if filtered {
 			var err error
 			if j.filter, err = newFilters29(p.opts.Filter, j.size); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 		}
-		if _, err := j.encodeBytes(data, collect(&out)); err != nil {
-			return nil, err
-		}
-		if i == 0 || len(out) < len(best) {
-			best = out
-		}
-	}
-	return best, nil
+		_, err := j.encodeBytes(data, collect(&out))
+		return out, len(out), err
+	})
 }
 
 // codeAlone codes a member that is not empty without a chain.
@@ -159,30 +157,32 @@ func (p *Packer) codeSearched(data []byte, o options29) ([]byte, error) {
 		return lz29(data, o, nil)
 	}
 	if len(data) > searchPiece {
-		filters, err := pieceFilters(data, 0, o, effort)
+		filters, err := pieceFilters(p.opts.Gang, data, 0, o, effort)
 		if err != nil {
 			return nil, err
 		}
 		return lz29(data, o, filters)
 	}
 	s := newFilterSearch29(0, o, effort, newFarRepeats(data, len(data), o.maxDistance), 0)
+	s.gang = p.opts.Gang
 	found, measured, err := s.choose(data, lazy)
 	if err != nil {
 		return nil, err
 	}
-	if measured == nil {
-		if measured, err = s.encode(data, found, lazy); err != nil {
-			return nil, err
-		}
-	}
+	parses := 2
 	if o.passes == 0 {
-		return measured, nil
+		parses = 1
 	}
-	parsed, err := lz29(data, o, s.ranges(found, 0))
-	if err == nil && len(parsed) < len(measured) {
-		return parsed, nil
-	}
-	return measured, err
+	return try(p.opts.Gang, parses, func(i int) ([]byte, int, error) {
+		packed, err := measured, error(nil)
+		switch {
+		case i == 1:
+			packed, err = lz29(data, o, s.ranges(found, 0))
+		case packed == nil:
+			packed, err = s.encode(data, found, lazy)
+		}
+		return packed, len(packed), err
+	})
 }
 
 // choice29 is the engine for a member that is coded as it is read.
@@ -203,29 +203,38 @@ func (p *Packer) textTrial(data []byte, o options29, models []model29) (choice29
 	if !exhaustive {
 		first = screening(o)
 	}
-	lz, err := lz29(data, first, nil)
-	if err != nil {
-		return choice29{}, nil, err
+	// The first trial is the one of the matches. The others are choices of PPMd.
+	choices := []choice29{{}}
+	for _, size := range models {
+		choices = append(choices, choice29{ppmd: true, matches: true, size: size})
+		if literals {
+			choices = append(choices, choice29{ppmd: true, size: size})
+		}
 	}
-	var best []byte
-	var choice choice29
-	for i, size := range models {
-		packed, _, err := packPPMd(data, true, o.maxDistance, nil, size)
-		if err != nil {
-			return choice, nil, err
+	var lz []byte
+	type coded struct {
+		choice29
+		packed []byte
+	}
+	var found smallest[coded]
+	err := p.opts.Gang.Each(len(choices), func(i int) (err error) {
+		if i == 0 {
+			lz, err = lz29(data, first, nil)
+			return err
 		}
-		if i == 0 || len(packed) < len(best) {
-			best, choice = packed, choice29{ppmd: true, matches: true, size: size}
+		c := coded{choice29: choices[i]}
+		maxDistance := 0
+		if c.matches {
+			maxDistance = o.maxDistance
 		}
-		if !literals {
-			continue
+		if c.packed, _, err = packPPMd(data, c.matches, maxDistance, nil, c.size); err == nil {
+			found.offer(i, len(c.packed), c)
 		}
-		if packed, _, err = packPPMd(data, false, 0, nil, size); err != nil {
-			return choice, nil, err
-		}
-		if len(packed) < len(best) {
-			best, choice = packed, choice29{ppmd: true, size: size}
-		}
+		return err
+	})
+	best, choice := found.best.packed, found.best.choice29
+	if err != nil {
+		return choice, nil, err
 	}
 	if !exhaustive {
 		if int64(len(lz))*5 >= int64(len(best))*6 {
@@ -342,7 +351,7 @@ func (p *Packer) stream29(src io.ReaderAt, size int64, c *chain, out packedFunc)
 			if !searchApplies(part) {
 				return nil, nil
 			}
-			return pieceFilters(part, start, o, effort)
+			return pieceFilters(p.opts.Gang, part, start, o, effort)
 		}
 	}
 	return e.streamLZ(r, size, choose, out)

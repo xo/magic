@@ -131,10 +131,25 @@ type WriterOptions struct {
 	// files. 0 stands for 64 MiB, and a negative number for none. The memory
 	// that packing takes is not part of it.
 	MaxMemory int64
+	// Goroutines is the most goroutines that pack at the same time while Close
+	// runs. 0 and 1 stand for the one that calls Close. runtime.GOMAXPROCS(0) is
+	// a good number for the fastest result. The archive has the same bytes with
+	// any number.
+	//
+	// The files of an archive that is not solid are packed at the same time. In
+	// RAR 5 and RAR 7, the parts of one file are too, and in RAR 2.9 to 4.x the
+	// ways to pack a file that the Writer compares. These two also make a solid
+	// archive faster. RAR 1.3 to 2.0 gain only from several files that are not
+	// solid. Each goroutine takes memory for packing. Files that are packed
+	// before their turn count toward MaxMemory, and can need up to four
+	// temporary files for each goroutine.
+	Goroutines int
 	// TempDir is the directory of the temporary files. If it is empty, they go
 	// where os.CreateTemp puts them.
 	TempDir string
 	// TempFile makes a temporary file, in place of TempDir. The Writer closes
-	// each file once. It never removes one.
+	// each file once. It never removes one. With Goroutines, the calls can come
+	// from other goroutines, but never two at the same time, and one file can
+	// get several calls of ReadAt at the same time.
 	TempFile func() (TempFile, error)
 }

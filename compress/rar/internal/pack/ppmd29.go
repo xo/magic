@@ -11,11 +11,13 @@ import (
 	"bytes"
 	"io"
 
+	"github.com/xo/magic/compress/rar/internal/gang"
 	"github.com/xo/magic/compress/rar/internal/match"
 	"github.com/xo/magic/compress/rar/internal/ppmd"
 )
 
 const (
+	// escape29 is the escape byte of a new model.
 	escape29 = 2
 	// The matches that a PPMd block can hold.
 	minPPMdMatch  = 32
@@ -37,14 +39,15 @@ const (
 	eitherWay29 = 1 << 20
 )
 
-// model29 is the size of a PPMd model.
+// model29 is the size of a PPMd model, and its escape byte.
 type model29 struct {
 	order, memoryMB int
+	escape          byte
 }
 
 // modelsForLevel29 gives the models that a level tries.
 func modelsForLevel29(level int) []model29 {
-	models := []model29{{8, 25}, {16, 64}, {25, 128}}
+	models := []model29{{8, 25, escape29}, {16, 64, escape29}, {25, 128, escape29}}
 	switch level {
 	case 4:
 		return models[:2]
@@ -239,10 +242,10 @@ func (j *ppmdJob) encode(out packedFunc) (*ppmd.Model, error) {
 	var e *ppmd.Encoder
 	head := []byte{0x80 | j.of.orderBits()}
 	if j.model != nil {
-		e = ppmd.ContinueEncoder(j.model, escape29)
+		e = ppmd.ContinueEncoder(j.model, j.of.escape)
 	} else {
 		var err error
-		if e, err = ppmd.NewEncoder(j.of.order, escape29, j.of.memoryMB); err != nil {
+		if e, err = ppmd.NewEncoder(j.of.order, j.of.escape, j.of.memoryMB); err != nil {
 			return nil, err
 		}
 		head = []byte{head[0] | 0x20, byte(j.of.memoryMB - 1)}
@@ -380,7 +383,7 @@ func packPPMd(input []byte, matches bool, maxDistance int, model *ppmd.Model, si
 
 // packPPMdEitherWay codes bytes with matches or without, whichever is shorter.
 // A long input is only sampled. It does not change model.
-func packPPMdEitherWay(input []byte, maxDistance int, model *ppmd.Model, size model29) ([]byte, *ppmd.Model, error) {
+func packPPMdEitherWay(g *gang.Gang, input []byte, maxDistance int, model *ppmd.Model, size model29) ([]byte, *ppmd.Model, error) {
 	sample := input
 	if len(input) > 2*eitherWay29 {
 		sample = input[:eitherWay29]
@@ -391,22 +394,23 @@ func packPPMdEitherWay(input []byte, maxDistance int, model *ppmd.Model, size mo
 		}
 		return model.Clone()
 	}
-	with, withModel, err := packPPMd(sample, true, maxDistance, clone(), size)
+	type coded struct {
+		packed  []byte
+		model   *ppmd.Model
+		matches bool
+	}
+	best, err := try(g, 2, func(i int) (c coded, n int, err error) {
+		c.matches = i == 0
+		c.packed, c.model, err = packPPMd(sample, c.matches, maxDistance, clone(), size)
+		return c, len(c.packed), err
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	without, withoutModel, err := packPPMd(sample, false, maxDistance, clone(), size)
-	if err != nil {
-		return nil, nil, err
+	if len(sample) != len(input) {
+		return packPPMd(input, best.matches, maxDistance, clone(), size)
 	}
-	matches := len(without) >= len(with)
-	switch {
-	case len(sample) != len(input):
-		return packPPMd(input, matches, maxDistance, clone(), size)
-	case matches:
-		return with, withModel, nil
-	}
-	return without, withoutModel, nil
+	return best.packed, best.model, nil
 }
 
 // packPPMd codes a member with the model of the chain. The first member that
@@ -414,7 +418,7 @@ func packPPMdEitherWay(input []byte, maxDistance int, model *ppmd.Model, size mo
 func (e *encoder29) packPPMd(input []byte, eitherWay bool) ([]byte, *ppmd.Model, model29, error) {
 	code := func(size model29) ([]byte, *ppmd.Model, error) {
 		if eitherWay {
-			return packPPMdEitherWay(input, e.parser.opts.maxDistance, e.ppmd, size)
+			return packPPMdEitherWay(e.gang, input, e.parser.opts.maxDistance, e.ppmd, size)
 		}
 		return packPPMd(input, true, e.parser.opts.maxDistance, e.ppmd, size)
 	}
@@ -422,19 +426,16 @@ func (e *encoder29) packPPMd(input []byte, eitherWay bool) ([]byte, *ppmd.Model,
 		b, m, err := code(e.size)
 		return b, m, e.size, err
 	}
-	var best []byte
-	var model *ppmd.Model
-	var bestSize model29
-	for i, size := range e.models {
-		b, m, err := code(size)
-		if err != nil {
-			return nil, nil, bestSize, err
-		}
-		if i == 0 || len(b) < len(best) {
-			best, model, bestSize = b, m, size
-		}
+	type coded struct {
+		packed []byte
+		model  *ppmd.Model
+		size   model29
 	}
-	return best, model, bestSize, nil
+	best, err := try(e.gang, len(e.models), func(i int) (coded, int, error) {
+		b, m, err := code(e.models[i])
+		return coded{b, m, e.models[i]}, len(b), err
+	})
+	return best.packed, best.model, best.size, err
 }
 
 // engine29 is what codes a member.
@@ -464,31 +465,44 @@ func (e *encoder29) pack(input []byte, engine engine29, candidates [][]filterRan
 	if len(candidates) == 0 {
 		candidates = [][]filterRange{nil}
 	}
-	var best, coded []byte
-	var levels table29
-	for i, filters := range candidates {
-		packed, data, after, err := e.tryLZ(input, 0, filters)
-		if err != nil {
-			return nil, err
-		}
-		if i == 0 || len(packed) < len(best) {
-			best, coded, levels = packed, data, after
-		}
+	type coded struct {
+		packed []byte
+		data   []byte
+		levels table29
+		// These are for the trial of PPMd.
+		ppmd  bool
+		model *ppmd.Model
+		size  model29
 	}
+	trials := len(candidates)
 	if engine == engineSmaller {
-		packed, model, size, err := e.packPPMd(input, true)
-		if err != nil {
-			return nil, err
-		}
-		if len(packed) < len(best) {
-			e.ppmd, e.size = model, size
-			e.remember(input)
-			return packed, nil
-		}
+		trials++
 	}
-	e.levels = levels
-	e.remember(coded)
-	return best, nil
+	best, err := try(e.gang, trials, func(i int) (c coded, n int, err error) {
+		if c.ppmd = i == len(candidates); c.ppmd {
+			c.packed, c.model, c.size, err = e.packPPMd(input, true)
+			return c, len(c.packed), err
+		}
+		h := e
+		if e.gang != nil {
+			// Another trial can use the parser of e.
+			h = newEncoder29(e.parser.opts, nil)
+			h.history, h.levels = e.history, e.levels
+		}
+		c.packed, c.data, c.levels, err = h.tryLZ(input, 0, candidates[i])
+		return c, len(c.packed), err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if best.ppmd {
+		e.ppmd, e.size = best.model, best.size
+		e.remember(input)
+		return best.packed, nil
+	}
+	e.levels = best.levels
+	e.remember(best.data)
+	return best.packed, nil
 }
 
 // tryLZ codes a member as matches and leaves the state of the chain as it is.

@@ -179,6 +179,11 @@ func (m *Model) Clone() *Model {
 	return c
 }
 
+// Order gives the order of the model, and whether a block can go on with it.
+func (m *Model) Order() (int, bool) {
+	return int(m.maxOrder), m.ready
+}
+
 // Reset starts the model again, with its order and its memory size, as a block
 // that sets the reset bit does. The memory stays for the new model.
 func (m *Model) Reset() {

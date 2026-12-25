@@ -2,6 +2,7 @@ package rar
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -165,14 +166,18 @@ func TestCopy(t *testing.T) {
 				}
 				check(without("noise"), nil, slices.Delete(slices.Clone(files), 5, 6), after)
 				check(nil, []sample{extra}, append(slices.Clone(files), extra), end)
-				if o.Solid && format >= RAR50 {
+				if o.Solid && format >= RAR20 {
 					// The new file goes on from the files before it.
 					b, err := rewrite(r, like, nil, []sample{{name: "words again", data: files[0].data}})
 					if err != nil {
 						t.Fatalf("expected no error, got: %v", err)
 					}
 					f := openArchive(t, b, o.Password).Files[len(files)]
-					if !f.Solid || f.PackedSize > 200 {
+					few := int64(200)
+					if format <= RAR29 {
+						few = 1000 // A match has at most 258 bytes.
+					}
+					if !f.Solid || f.PackedSize > few {
 						t.Errorf("expected a solid file of few bytes, got: solid %v, %d bytes", f.Solid, f.PackedSize)
 					}
 				}
@@ -448,6 +453,110 @@ func TestCopyRARLAB(t *testing.T) {
 			}
 		})
 	}
+}
+
+// goOnCases are the ways to add files after the copy of a solid archive of RAR 2.0
+// to 4.x.
+var goOnCases = []WriterOptions{
+	{}, {Level: 1}, {Level: 2}, {Level: 5}, {Coding: CodingPPMd}, {Coding: CodingLZ},
+	{Coding: CodingLZ, Filter: Filter{Kind: FilterNone}}, {Coding: CodingLZ, Filter: Filter{Kind: FilterE8}},
+	{Coding: CodingPPMd, Filter: Filter{Kind: FilterE8}}, {Password: "sesame"}, {VolumeSize: 9000}, {Dictionary: 1 << 20},
+}
+
+// eachGoOn copies solid archives, adds files, and hands the volumes to check. The
+// new files go on from the copy if solid is true.
+func eachGoOn(t *testing.T, check func(t *testing.T, o *WriterOptions, volumes [][]byte, files []sample, solid bool)) {
+	t.Helper()
+	samples := sampleFiles()
+	wave := samples[6]
+	type source struct {
+		name   string
+		format Format
+		b      []byte
+		// The archive ends in a way that nothing can go on from.
+		closed bool
+	}
+	sources := []source{
+		{name: "rar250-solid", format: RAR20, b: readTestdata(t, "rar250-solid.rar")[0]},
+		{name: "rar300-ppmd", format: RAR29, b: readTestdata(t, "rar300-ppmd.rar")[0]},
+		{name: "rar300-x86", format: RAR29, b: readTestdata(t, "rar300-rarvm-x86-e8e9.rar")[0]},
+		{name: "rar20 text", format: RAR20, b: archive(t, &WriterOptions{Format: RAR20, Solid: true}, samples[:2])[0]},
+		{name: "rar20 audio", format: RAR20, b: archive(t, &WriterOptions{Format: RAR20, Solid: true}, []sample{samples[0], wave})[0]},
+		{name: "rar29 text", format: RAR29, b: archive(t, &WriterOptions{Format: RAR29, Solid: true}, samples[:2])[0]},
+		{name: "rar29 stored", format: RAR29, b: archive(t, &WriterOptions{Format: RAR29, Store: true}, samples[:1])[0], closed: true},
+		{name: "rar29 lz", format: RAR29, b: archive(t, &WriterOptions{Format: RAR29, Solid: true, Coding: CodingLZ}, samples)[0]},
+		{name: "rar29 ppmd", format: RAR29, b: archive(t, &WriterOptions{Format: RAR29, Solid: true, Coding: CodingPPMd}, samples)[0]},
+	}
+	for _, src := range sources {
+		r := openArchive(t, [][]byte{src.b}, "")
+		var files []sample
+		var last []byte
+		for _, f := range r.Files {
+			b, err := readFile(f)
+			if err != nil {
+				t.Fatalf("%s: expected no error, got: %v", src.name, err)
+			}
+			files = append(files, sample{name: f.Name, dir: f.Dir, data: b})
+			if len(b) > 0 {
+				last = b[:min(len(b), 20000)]
+			}
+		}
+		for i, o := range goOnCases {
+			if src.format == RAR20 && (o.Coding != CodingAuto || o.Filter.Kind != FilterAuto) {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s %d", src.name, i), func(t *testing.T) {
+				t.Parallel()
+				sampled(t)
+				o.Format, o.Solid = src.format, true
+				add := []sample{
+					{name: "new/none"}, {name: "new/last", data: last}, {name: "new/words", data: words(9000)[2000:]},
+					{name: "new/noise", data: noise(3000)}, {name: "new/wave", data: wave.data[:8000]}, {name: "new/code", data: code(9000)},
+				}[i%2:]
+				b, err := rewrite(r, &o, nil, add)
+				if err != nil {
+					t.Fatalf("expected no error, got: %v", err)
+				}
+				alone := o.Coding == CodingPPMd && o.Filter.Kind == FilterE8
+				check(t, &o, b, append(slices.Clone(files), add...), !src.closed && !alone && o.Dictionary == 0)
+			})
+		}
+	}
+}
+
+// TestCopyGoOn adds files after the copy of a solid archive.
+func TestCopyGoOn(t *testing.T) {
+	t.Parallel()
+	eachGoOn(t, func(t *testing.T, o *WriterOptions, volumes [][]byte, files []sample, solid bool) {
+		t.Helper()
+		r := openArchive(t, volumes, o.Password)
+		checkContents(t, r, files)
+		i := slices.IndexFunc(r.Files, func(f *File) bool {
+			return strings.HasPrefix(f.Name, "new/") && (f.UnpackedSize > 0 || f.coder.coded())
+		})
+		// The file after a stored one starts a new stream.
+		if f := r.Files[i]; f.coder.coded() && f.Solid != solid {
+			t.Errorf("%s: expected a file that goes on: %v, got: %v", f.Name, solid, f.Solid)
+		}
+	})
+}
+
+// TestRARLABGoOn lets rar test the archives of TestCopyGoOn. It skips without rar.
+func TestRARLABGoOn(t *testing.T) {
+	t.Parallel()
+	needRAR(t)
+	eachGoOn(t, func(t *testing.T, o *WriterOptions, volumes [][]byte, _ []sample, _ bool) {
+		t.Helper()
+		dir := t.TempDir()
+		for i, b := range volumes {
+			name := "a.rar"
+			if i > 0 {
+				name = fmt.Sprintf("a.r%02d", i-1)
+			}
+			writeFile(t, dir, name, b)
+		}
+		runRAR(t, dir, "t", "-idq", "-y", "-p"+cmp.Or(o.Password, "none"), "a.rar")
+	})
 }
 
 // TestCopyHeader changes everything that a header of a copy can change.
@@ -902,15 +1011,20 @@ func FuzzCopy(f *testing.F) {
 				read[f] = data
 			}
 		}
-		if err := w.Close(); err != nil {
+		// A new file goes on from the copies if it can.
+		added := words(3000)
+		if err := errors.Join(addFiles(w, []sample{{name: "new", data: added}}), w.Close()); err != nil {
 			return
 		}
 		got, err := open(m.bytes(), opts)
 		if err != nil {
 			t.Fatalf("expected no error, got: %v", err)
 		}
-		if len(got.Files) != len(want) {
-			t.Fatalf("expected %d files, got: %d", len(want), len(got.Files))
+		if len(got.Files) != len(want)+1 {
+			t.Fatalf("expected %d files, got: %d", len(want)+1, len(got.Files))
+		}
+		if b, err := readFile(got.Files[len(want)]); err != nil || !bytes.Equal(b, added) {
+			t.Errorf("expected the %d bytes of the new file, got: %d, %v", len(added), len(b), err)
 		}
 		for i, f := range want {
 			data, ok := read[f]

@@ -82,6 +82,8 @@ type search struct {
 	piece bool
 	// guess makes the search guess costs, for the fast levels.
 	guess bool
+	// crew is what lets pieces be searched at the same time, or nil.
+	crew  *crew
 	heads [1 << costBits]uint32
 	buf   []byte
 }
@@ -110,16 +112,31 @@ func (s *search) member(data []byte, p parse) []Filter {
 		s.offset, s.piece = 0, false
 		return s.choose(data)
 	}
-	var all []Filter
+	var pieces []segment
 	size := max(p.reach, maxBlock)
 	for at := 0; at < len(data); at += min(size, len(data)-at) {
 		end := at + min(size, len(data)-at)
 		for start := at; start < end; start += searchPiece {
-			stop := min(start+searchPiece, end)
-			for _, f := range s.part(data[start:stop], int64(start), p) {
-				a, b := f.span(int64(stop - start))
-				all = append(all, f.ranged(int64(start)+a, int64(start)+b))
-			}
+			pieces = append(pieces, segment{start: start, end: min(start+searchPiece, end), offset: int64(start)})
+		}
+	}
+	return s.pieces(nil, data, pieces, p)
+}
+
+// pieces adds the filters of each piece of data to all.
+func (s *search) pieces(all []Filter, data []byte, pieces []segment, p parse) []Filter {
+	found := make([][]Filter, len(pieces))
+	_ = s.crew.each(len(pieces), func(i int) error { // It gives no error, because no piece does.
+		h := s.crew.lendSearch(s)
+		at := pieces[i]
+		found[i] = h.part(data[at.start:at.end], at.offset, p)
+		s.crew.giveBackSearch(h)
+		return nil
+	})
+	for i, at := range pieces {
+		for _, f := range found[i] {
+			a, b := f.span(int64(at.end - at.start))
+			all = append(all, f.ranged(int64(at.start)+a, int64(at.start)+b))
 		}
 	}
 	return all

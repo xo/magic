@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/xo/magic/compress/rar/internal/blake2sp"
+	"github.com/xo/magic/compress/rar/internal/gang"
 	"github.com/xo/magic/compress/rar/internal/pack"
 	"github.com/xo/magic/compress/rar/internal/pack50"
 )
@@ -36,7 +37,8 @@ type Writer struct {
 	volumes func(volume int) (io.WriteCloser, error)
 
 	store   *storage
-	input   *spool // The data of every entry, one after the other.
+	gang    *gang.Gang // nil if the Writer has only the goroutine of its caller.
+	input   *spool     // The data of every entry, one after the other.
 	entries []*entry
 	last    *entryWriter
 	sizes   map[string]int64 // The files so far, for the links to them.
@@ -105,6 +107,7 @@ func newWriter(opts *WriterOptions, volumes bool) (*Writer, error) {
 		return nil, err
 	}
 	z.store = newStorage(&z.opts)
+	z.gang = gang.New(z.opts.Goroutines)
 	z.input = &spool{s: z.store}
 	return z, nil
 }
@@ -156,6 +159,8 @@ func (o *WriterOptions) check(volumes bool) error {
 		return fault(ErrOption, "the names of volumes need volumes of RAR 5")
 	case o.Dictionary < 0:
 		return fault(ErrOption, "the size of the dictionary is negative")
+	case o.Goroutines < 0:
+		return fault(ErrOption, "the number of goroutines is negative")
 	}
 	if err := errors.Join(o.checkCoding(), o.checkSFX()); err != nil {
 		return err

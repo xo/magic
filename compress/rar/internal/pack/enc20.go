@@ -117,6 +117,11 @@ func (t *table20) lengths() []uint8 { return t[mainCount20+offsetCount20:] }
 type encoder20 struct {
 	opts    options20
 	history []byte
+	// lead ends the block that a reader still has the tables of, and table is
+	// the table of the members in place of the fixed one. Each can be nil. Both
+	// come from State.
+	lead  *match.Code
+	table *table20
 }
 
 // encode codes a member of size bytes and gives the packed bytes to out a
@@ -127,7 +132,11 @@ func (e *encoder20) encode(r io.Reader, size int64, out packedFunc) (bool, error
 	}
 	reach := e.opts.maxDistance
 	window := e.history
-	c := blockCoder20{opts: e.opts, header: !e.opts.solid || len(window) == 0}
+	c := blockCoder20{opts: e.opts, header: !e.opts.solid || len(window) == 0, table: e.table}
+	if e.lead != nil {
+		c.bits.WriteCode(*e.lead)
+		c.header = true
+	}
 	for base := int64(0); base < size; {
 		if n := len(window) - reach; n > 0 {
 			window = window[:copy(window, window[n:])]
@@ -156,7 +165,7 @@ func (e *encoder20) encode(r io.Reader, size int64, out packedFunc) (bool, error
 		if n := len(window) - reach; n > 0 {
 			window = window[:copy(window, window[n:])]
 		}
-		e.history = window
+		e.history, e.lead = window, nil
 	}
 	return true, nil
 }
@@ -167,6 +176,7 @@ type blockCoder20 struct {
 	audio audioCoder20
 	// header tells whether the next block writes its table.
 	header bool
+	table  *table20 // The table of every block of a solid archive, or nil.
 	bits   match.BitWriter
 }
 
@@ -198,6 +208,9 @@ func (c *blockCoder20) codeLZ(window []byte, start int, more bool) *match.BitWri
 	if c.opts.solid {
 		tokens := parseTokens20(window, start, &c.opts, nil, nil)
 		table := fixedTable20(c.opts.compact)
+		if c.table != nil {
+			table = *c.table
+		}
 		best := new(match.BitWriter)
 		writeLZBlock20(best, tokens, c.header, &table, false)
 		return best

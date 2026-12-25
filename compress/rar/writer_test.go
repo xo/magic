@@ -816,8 +816,9 @@ func FuzzWriter(f *testing.F) {
 	f.Add(words(2000), uint8(RAR29), uint8(3), uint16(500), false)
 	f.Add(code(3000), uint8(RAR50), uint8(5), uint16(0), true)
 	f.Add(noise(1500), uint8(RAR13), uint8(1), uint16(0), true)
+	f.Add(code(9000), uint8(RAR29), uint8(193), uint16(700), false)
 	f.Fuzz(func(t *testing.T, data []byte, format, level uint8, size uint16, solid bool) {
-		o := &WriterOptions{Format: Format(format%6) + RAR13, Level: int(level % 6), VolumeSize: int64(size), Solid: solid}
+		o := &WriterOptions{Format: Format(format%6) + RAR13, Level: int(level % 6), VolumeSize: int64(size), Solid: solid, Goroutines: int(level / 64)}
 		files := []sample{{name: "a", data: data[:len(data)/2]}, {name: "b", data: data[len(data)/2:]}}
 		if o.Format == RAR13 {
 			// Level 5 of RAR 1.3 and 1.5 can break a solid archive, as in rars.

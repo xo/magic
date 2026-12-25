@@ -157,8 +157,8 @@ type output15 struct {
 	next    func(i int) error
 }
 
-// packGroup15 packs a group of RAR 1.3 to 4.x into out.
-func (w *Writer) packGroup15(o pack.Options, members []int, out pack.Output, next func(i int) error) error {
+// newPacker15 makes the packer of a group of RAR 1.3 to 4.x.
+func (w *Writer) newPacker15(o pack.Options, members []int) (*pack.Packer, error) {
 	list := make([]pack.Member, len(members))
 	for k, i := range members {
 		e := w.entries[i]
@@ -169,12 +169,28 @@ func (w *Writer) packGroup15(o pack.Options, members []int, out pack.Output, nex
 	}
 	p, err := pack.New(o, list)
 	if err != nil {
-		return &faultError{kind: ErrOption, err: err}
+		return nil, &faultError{kind: ErrOption, err: err}
 	}
-	return p.Pack(func(k int) (io.ReaderAt, error) {
+	return p, nil
+}
+
+// packGroup15 packs a group of RAR 1.3 to 4.x into out.
+func (w *Writer) packGroup15(p *pack.Packer, members []int, out pack.Output, next func(i int) error) error {
+	open := func(k int) (io.ReaderAt, error) {
 		e := w.entries[members[k]]
 		return io.NewSectionReader(w.input, e.off, e.size), nil
-	}, &output15{Output: out, w: w, members: members, next: next})
+	}
+	o := &output15{Output: out, w: w, members: members, next: next}
+	if !w.packsAhead(members) {
+		return p.Pack(open, o)
+	}
+	a, _ := out.(*packed15)
+	judged := a != nil && a.judge != nil
+	return w.packAhead(len(members), func(k int, t *tape) error {
+		return p.PackMember(k, open, &tape15{tape: t, size: w.entries[members[k]].size, judged: judged})
+	}, func(k int, t *tape) error {
+		return t.play15(k, o)
+	})
 }
 
 func (o *output15) Write(k int, b []byte) error {
@@ -219,10 +235,22 @@ func (w *Writer) newPacker50(o pack50.Options, members []int) (*pack50.Packer, e
 
 // packGroup50 packs a group of RAR 5 into out.
 func (w *Writer) packGroup50(p *pack50.Packer, members []int, out pack50.Output, next func(i int) error) error {
-	return p.Pack(func(k int) (io.Reader, error) {
+	open := func(k int) (io.Reader, error) {
 		e := w.entries[members[k]]
 		return io.NewSectionReader(w.input, e.off, e.size), nil
-	}, &output50{Output: out, members: members, next: next})
+	}
+	o := &output50{Output: out, members: members, next: next}
+	if !w.packsAhead(members) {
+		return p.Pack(open, o)
+	}
+	packers := newShelf(p.Clone, nil)
+	return w.packAhead(len(members), func(k int, t *tape) error {
+		p := packers.take()
+		defer packers.put(p)
+		return p.PackMember(k, open, &tape50{t})
+	}, func(k int, t *tape) error {
+		return t.play50(k, o)
+	})
 }
 
 func (o *output50) Write(k int, b []byte) error {

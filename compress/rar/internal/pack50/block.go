@@ -57,6 +57,14 @@ type coder struct {
 	payload []byte
 	// window is the memory for runs that need a copy.
 	window []byte
+	// out holds the packed bytes of a block.
+	out []byte
+	// crew is what lets blocks be coded at the same time, or nil.
+	crew *crew
+	// history is the data of a run that is coded next to other runs, coded
+	// holds its packed blocks, and ends tells where each one ends.
+	history, coded []byte
+	ends           []int
 }
 
 func newCoder(v7 bool, p parse) *coder {
@@ -165,16 +173,22 @@ func (c *coder) code(r *run, emit func(packed []byte) error) (*handedTree, error
 	}
 	c.col.reset(c, r.combined, r.start, tree, stretches, r.handOn)
 	at := r.start
-	var out []byte
+	q := c.blocks(emit)
 	for _, b := range r.blocks {
-		end := r.start + b.end
-		c.col.collect(&c.opt.found, r.combined, at, end, &c.parse)
-		tokens := c.opt.parseBlock(r.combined, at, end, &c.parse, b.records, c.v7)
-		out = c.appendTokens(out[:0], tokens, b.records, b.last)
-		if err := emit(out); err != nil {
-			return nil, err
+		start, end := at, r.start+b.end
+		// Only the search for matches needs the block before this one.
+		h := q.coder()
+		c.col.collect(&h.opt.found, r.combined, start, end, &c.parse)
+		if err := q.add(h, func() {
+			tokens := h.opt.parseBlock(r.combined, start, end, &h.parse, b.records, h.v7)
+			h.out = h.appendTokens(h.out[:0], tokens, b.records, b.last)
+		}); err != nil {
+			break // Close gives the error too.
 		}
 		at = end
+	}
+	if err := q.Close(); err != nil {
+		return nil, err
 	}
 	if !r.handOn {
 		return nil, nil
@@ -192,10 +206,14 @@ func (c *coder) code(r *run, emit func(packed []byte) error) (*handedTree, error
 // of blocks at a time.
 func (c *coder) codeLinked(r *run, emit func(packed []byte) error) error {
 	at, linked := r.start, r.start
-	var out []byte
+	q := c.blocks(emit)
 	for i, b := range r.blocks {
-		end := r.start + b.end
+		start, end := at, r.start+b.end
 		if end > linked {
+			// The blocks before this one still read the links.
+			if err := q.Close(); err != nil {
+				return err
+			}
 			linked = end
 			for _, next := range r.blocks[i+1:] {
 				if r.start+next.end-at > max(c.reach, maxBlock) {
@@ -205,19 +223,21 @@ func (c *coder) codeLinked(r *run, emit func(packed []byte) error) error {
 			}
 			c.links = match.NewLinks(r.combined, max(at-c.reach, 0), linked, c.links)
 		}
-		var tokens []token
-		if c.lazyParse() {
-			tokens = c.lazy(r.combined, at, end, c.links)
-		} else {
-			tokens = c.greedy(r.combined, at, end, c.links)
-		}
-		out = c.appendTokens(out[:0], tokens, b.records, b.last)
-		if err := emit(out); err != nil {
-			return err
+		h, links := q.coder(), c.links
+		if err := q.add(h, func() {
+			var tokens []token
+			if h.lazyParse() {
+				tokens = h.lazy(r.combined, start, end, links)
+			} else {
+				tokens = h.greedy(r.combined, start, end, links)
+			}
+			h.out = h.appendTokens(h.out[:0], tokens, b.records, b.last)
+		}); err != nil {
+			break // Close gives the error too.
 		}
 		at = end
 	}
-	return nil
+	return q.Close()
 }
 
 // lazyParse tells whether the parse is the lazy one, which also stands for a

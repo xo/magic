@@ -10,6 +10,7 @@ package pack50
 import (
 	"errors"
 	"io"
+	"slices"
 
 	"github.com/xo/magic/compress/rar/internal/match"
 )
@@ -50,6 +51,7 @@ type Packer struct {
 	// history is the data before the first member, in a solid archive that goes
 	// on.
 	history []byte
+	crew    *crew // nil if the Packer has only the goroutine of its caller.
 }
 
 // New makes a Packer for members of the given sizes.
@@ -65,11 +67,27 @@ func New(o Options, sizes []int64) (*Packer, error) {
 			break
 		}
 	}
-	k.coder = newCoder(p.v7, p.parse)
-	if p.search == Auto {
-		k.filter = newSearch(p.v7, p.parse)
-	}
+	k.crew = newCrew(o.Gang)
+	k.equip()
 	return k, nil
+}
+
+// equip gives the Packer the memory that it works with.
+func (k *Packer) equip() {
+	k.coder = newCoder(k.v7, k.parse)
+	k.coder.crew = k.crew
+	if k.search == Auto {
+		k.filter = newSearch(k.v7, k.parse)
+		k.filter.crew = k.crew
+	}
+}
+
+// Clone gives a Packer that can pack other members at the same time. The archive
+// must not be solid.
+func (k *Packer) Clone() *Packer {
+	c := &Packer{plan: k.plan, sizes: k.sizes, first: k.first, crew: k.crew}
+	c.equip()
+	return c
 }
 
 // Dict gives the size of the dictionary.
@@ -112,15 +130,17 @@ func (k *Packer) Pack(open func(member int) (io.Reader, error), out Output) erro
 	if k.solid && k.level != 0 {
 		return k.packSolid(open, out)
 	}
-	for i, size := range k.sizes {
-		if err := k.packOne(i, size, open, out); err != nil {
+	for i := range k.sizes {
+		if err := k.PackMember(i, open, out); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (k *Packer) packOne(i int, size int64, open func(int) (io.Reader, error), out Output) error {
+// PackMember packs one member of an archive that is not solid, as Pack does.
+func (k *Packer) PackMember(i int, open func(member int) (io.Reader, error), out Output) error {
+	size := k.sizes[i]
 	if size == 0 || k.level == 0 {
 		return k.close(out, i, 0, true)
 	}
@@ -198,7 +218,13 @@ func (k *Packer) namedFilter(start, end, size int64) (f Filter, ok bool, err err
 
 // packRuns codes a member in runs. Each run has the end of the one before as
 // its history.
-func (k *Packer) packRuns(m *member, write func([]byte) error) error {
+func (k *Packer) packRuns(m *member, write func([]byte) error) (err error) {
+	q := k.runs()
+	defer func() {
+		if e := q.Close(); err == nil {
+			err = e
+		}
+	}()
 	var (
 		window  = k.window[:0]
 		tree    *handedTree
@@ -242,7 +268,7 @@ func (k *Packer) packRuns(m *member, write func([]byte) error) error {
 		r.handOn = k.parse.optimal && m.left() != 0 &&
 			searchesTree(k.parse.reach+int(min(m.left(), int64(run))), k.parse.reach, &k.parse)
 		var err error
-		if tree, err = k.coder.code(&r, write); err != nil {
+		if tree, err = q.code(&r, write); err != nil {
 			return err
 		}
 		offset += int64(len(data))
@@ -261,20 +287,23 @@ func run50(window []byte, start int, offset int64, blocks []block, tree *handedT
 // searchRun adds the filters of a run to all. Each member in the run is searched
 // on its own, in pieces.
 func (k *Packer) searchRun(all []Filter, data []byte, segments []segment) []Filter {
+	var pieces []segment
 	for _, s := range segments {
 		for at := s.start; at < s.end; at += searchPiece {
-			end := min(at+searchPiece, s.end)
-			for _, f := range k.filter.part(data[at:end], s.offset+int64(at-s.start), k.parse) {
-				a, b := f.span(int64(end - at))
-				all = append(all, f.ranged(int64(at)+a, int64(at)+b))
-			}
+			pieces = append(pieces, segment{start: at, end: min(at+searchPiece, s.end), offset: s.offset + int64(at-s.start)})
 		}
 	}
-	return all
+	return k.filter.pieces(all, data, pieces, k.parse)
 }
 
 // packSolid codes the members as one stream. A run can hold many members.
-func (k *Packer) packSolid(open func(int) (io.Reader, error), out Output) error {
+func (k *Packer) packSolid(open func(int) (io.Reader, error), out Output) (err error) {
+	q := k.runs()
+	defer func() {
+		if e := q.Close(); err == nil {
+			err = e
+		}
+	}()
 	left := int64(0)
 	members := make([]*member, len(k.sizes))
 	for i, n := range k.sizes {
@@ -348,10 +377,12 @@ func (k *Packer) packSolid(open func(int) (io.Reader, error), out Output) error 
 			history := int(min(offset, int64(k.parse.reach)))
 			r.handOn = searchesTree(history+int(min(left, int64(run))), history, &k.parse)
 		}
-		i := 0
+		// The run can be coded later than the next one is read.
+		i, owners := 0, slices.Clone(owners)
+		r.blocks = slices.Clone(blocks)
 		var err error
-		tree, err = k.coder.code(&r, func(b []byte) error {
-			owner, last := owners[i], blocks[i].last
+		tree, err = q.code(&r, func(b []byte) error {
+			owner, last := owners[i], r.blocks[i].last
 			i++
 			if err := closeEmpty(owner); err != nil {
 				return err
@@ -374,6 +405,9 @@ func (k *Packer) packSolid(open func(int) (io.Reader, error), out Output) error 
 			return err
 		}
 		window = keepTail(window, k.parse.reach)
+	}
+	if err := q.Close(); err != nil {
+		return err
 	}
 	return closeEmpty(len(members))
 }

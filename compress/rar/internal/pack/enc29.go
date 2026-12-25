@@ -12,6 +12,7 @@ import (
 	"io"
 	"math/bits"
 
+	"github.com/xo/magic/compress/rar/internal/gang"
 	"github.com/xo/magic/compress/rar/internal/match"
 	"github.com/xo/magic/compress/rar/internal/ppmd"
 )
@@ -815,6 +816,10 @@ type encoder29 struct {
 	models []model29
 	ppmd   *ppmd.Model
 	size   model29
+	// lead comes before the next member, where a reader still waits for the
+	// rest of a block.
+	lead []byte
+	gang *gang.Gang
 }
 
 func newEncoder29(o options29, models []model29) *encoder29 {

@@ -245,6 +245,29 @@ func (f *File) before() *File {
 	return f.r.previous[f.index]
 }
 
+// decoded decodes a file, and hands the decoders to use as they are after it.
+func (f *File) decoded(use func(d *decoders)) error {
+	s, err := f.r.session(f)
+	if err != nil {
+		return err
+	}
+	defer f.r.release(s)
+	if !f.coder.chained() {
+		// An empty file does not reach the decoder, which can hold another stream.
+		s.decoders = decoders{}
+	}
+	st, err := s.start(f)
+	if err != nil {
+		return err
+	}
+	s.cur = nil
+	if _, err := io.Copy(io.Discard, st); err != nil {
+		return err //nolint:wrapcheck // the error of the reader, as it is
+	}
+	use(&s.decoders)
+	return nil
+}
+
 // flagged tells whether the header of a coded file alone says that it goes on
 // from the file before it. In the older formats the main header says it.
 func (f *File) flagged() (chained, known bool) {

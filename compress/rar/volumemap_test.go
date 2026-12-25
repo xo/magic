@@ -454,3 +454,23 @@ func FuzzVolumeMap(f *testing.F) {
 		}
 	})
 }
+
+// TestVolumeMapAlone maps an archive that is no volume. Its main header says that
+// no volume follows it, and an end header without a number changes nothing.
+func TestVolumeMapAlone(t *testing.T) {
+	t.Parallel()
+	for _, format := range []Format{RAR15, RAR20, RAR29, RAR50} {
+		t.Run(formatName(format), func(t *testing.T) {
+			t.Parallel()
+			b := archive(t, &WriterOptions{Format: format, Store: true}, storedFiles())[0]
+			m := NewVolumeMap(nil)
+			id := m.AddVolume("only.rar", -1)
+			if _, err := m.Offer(id, 0, b); err != nil {
+				t.Fatalf("expected no error, got: %v", err)
+			}
+			if v := m.Volume(id); !v.Last || v.Position != 0 {
+				t.Errorf("expected the last volume at position 0, got: %+v", v)
+			}
+		})
+	}
+}

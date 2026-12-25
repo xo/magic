@@ -10,6 +10,7 @@ import (
 
 	"github.com/xo/magic/compress/rar/internal/pack"
 	"github.com/xo/magic/compress/rar/internal/recovery"
+	"github.com/xo/magic/compress/rar/internal/unpack"
 )
 
 // after15 is a block that belongs to the file before it, in one volume. One of
@@ -246,6 +247,52 @@ func copyTimes15(h *FileHeader, record bool) (mtime uint32, ext []byte, err erro
 		ext = nil
 	}
 	return mtime, ext, nil
+}
+
+// goOn gives a packer for a group that comes after a copy in a solid archive, as
+// archive50.goOn does. The members of RAR 1.3 and 1.5 never come after a copy.
+func (p *packer15) goOn(k *pack.Packer, members []int, f *File) (*pack.Packer, error) {
+	c, ok := f.coder.(*coder15)
+	if !ok {
+		return k, nil
+	}
+	dict := c.first.dictionary()
+	if p.opts.Dictionary > dict || k.Dict() > dict && dict < goOnDict {
+		return k, nil // The members need a larger dictionary.
+	}
+	// A reader makes its dictionary for the first member, so the others have the
+	// same one.
+	o := p.plan
+	o.Dict = dict
+	if p.opts.Dictionary != 0 {
+		o.Dict = p.opts.Dictionary
+	}
+	next, err := p.newPacker15(o, members)
+	if err != nil {
+		return nil, err
+	}
+	var state unpack.State
+	err = f.decoded(func(d *decoders) {
+		switch d := d.old.(type) {
+		case *unpack.Decoder20:
+			if ok = p.opts.Format == RAR20; ok {
+				state, ok = d.State(int(o.Dict))
+			}
+		case *unpack.Decoder29:
+			if ok = p.opts.Format == RAR29; ok {
+				state, ok = d.State(int(o.Dict))
+			}
+		default:
+			ok = false
+		}
+	})
+	switch {
+	case err != nil && !ownError(err):
+		return nil, err
+	case err == nil && ok && next.GoOn(pack.State(state)):
+		return next, nil
+	}
+	return k, nil
 }
 
 // repacked gives the header of a copy that was packed again. The caller sets

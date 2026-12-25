@@ -1,7 +1,6 @@
 package rar
 
 import (
-	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -300,24 +299,13 @@ const goOnDict = 1 << 20
 
 // history decodes a file of a solid archive, and gives the last n bytes that the
 // file after it can reach.
-func (f *File) history(n int) ([]byte, error) {
-	s, err := f.r.session(f)
-	if err != nil {
-		return nil, err
-	}
-	defer f.r.release(s)
-	st, err := s.start(f)
-	if err != nil {
-		return nil, err
-	}
-	s.cur = nil
-	if _, err := io.Copy(io.Discard, st); err != nil {
-		return nil, err //nolint:wrapcheck // the error of the reader, as it is
-	}
-	if s.d50 == nil {
-		return nil, nil
-	}
-	return s.d50.History(n), nil
+func (f *File) history(n int) (b []byte, err error) {
+	err = f.decoded(func(d *decoders) {
+		if d.d50 != nil {
+			b = d.d50.History(n)
+		}
+	})
+	return b, err
 }
 
 // trail gives the services that come after a copy.

@@ -18,6 +18,8 @@ import (
 	"fmt"
 	"io"
 	"math/bits"
+
+	"github.com/xo/magic/compress/rar/internal/gang"
 )
 
 // The errors of this package.
@@ -88,6 +90,9 @@ type Options struct {
 	Method Method
 	Search Search
 	Filter Filter
+	// Gang has the goroutines that the Packer can use, or is nil. The packed
+	// bytes are the same with any number of them.
+	Gang *gang.Gang
 }
 
 // Member is what the packer must know of a member before it reads it.
@@ -131,6 +136,9 @@ type Judge interface {
 	// they are together.
 	GoesOn(member int, packed, block, coded int64) bool
 }
+
+// Stored is the result of a member of RAR 1.5 to 4.x that the archive stores.
+var Stored = Result{Store: true, Method: methodStore}
 
 // CommitGrowth gives the growth that a member can have in its first volume.
 func (f Format) CommitGrowth() int64 {
@@ -204,6 +212,8 @@ type Packer struct {
 	members []Member
 	// models are the PPMd models that the level tries.
 	models []model29
+	// state is what the first member goes on from, or nil.
+	state *State
 }
 
 // New makes a Packer for the members of an archive.
@@ -299,6 +309,15 @@ func (p *Packer) Pack(open func(member int) (io.ReaderAt, error), out Output) er
 	return nil
 }
 
+// PackMember packs one member of an archive that is not solid, as Pack does.
+// Several goroutines can call it at the same time.
+func (p *Packer) PackMember(i int, open func(member int) (io.ReaderAt, error), out Output) error {
+	if err := p.packMember(i, nil, open, out); err != nil {
+		return fmt.Errorf("member %d: %w", i, err)
+	}
+	return nil
+}
+
 func (p *Packer) packMember(i int, c *chain, open func(int) (io.ReaderAt, error), out Output) error {
 	m := &p.members[i]
 	r := Result{Store: true, Method: methodStore}
@@ -368,14 +387,16 @@ func (p *Packer) newChain(models []model29) *chain {
 	case RAR20:
 		return &chain{rar20: &encoder20{opts: optionsForLevel20(o.Level, o.Solid, int(o.Dict))}}
 	}
-	return &chain{rar29: newEncoder29(p.options29(), models)}
+	e := newEncoder29(p.options29(), models)
+	e.gang = p.opts.Gang
+	return &chain{rar29: e}
 }
 
 // startChain makes the encoder of a solid archive. If the first members are
 // small, they choose the PPMd model.
 func (p *Packer) startChain(open func(int) (io.ReaderAt, error)) (*chain, error) {
-	c := p.newChain(p.models)
-	if c.rar29 == nil || len(p.models) < 2 || p.opts.Method == MethodLZ {
+	c := p.firstChain(p.models)
+	if c.rar29 == nil || len(p.models) < 2 || p.opts.Method == MethodLZ || c.rar29.ppmd != nil {
 		return c, nil
 	}
 	n, size := 0, int64(0)
@@ -391,7 +412,7 @@ func (p *Packer) startChain(open func(int) (io.ReaderAt, error)) (*chain, error)
 	}
 	best, smallest := 0, int64(0)
 	for i := range p.models {
-		trial := p.newChain(p.models[i : i+1])
+		trial := p.firstChain(p.models[i : i+1])
 		var out counter
 		for m := range n {
 			if err := p.packMember(m, trial, open, &out); err != nil {
@@ -412,7 +433,7 @@ func (p *Packer) startChain(open func(int) (io.ReaderAt, error)) (*chain, error)
 			return c, nil
 		}
 	}
-	return p.newChain(p.models[best : best+1]), nil
+	return p.firstChain(p.models[best : best+1]), nil
 }
 
 // counter is an Output that only counts.
@@ -492,7 +513,7 @@ func (p *Packer) code(size int64, src io.ReaderAt, c *chain, write func([]byte) 
 	var err error
 	switch {
 	case o.Format.is29():
-		done, err = p.stream29(src, size, c, out)
+		done, err = p.stream29(src, size, c, leading(c, out))
 	case o.Format == RAR20:
 		e := c
 		if e == nil {

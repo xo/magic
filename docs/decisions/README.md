@@ -97,3 +97,4 @@ D32 set the project up as a port of libmagic.
 | D74 | [compress/rar ports rars to read and write RAR](D074-compress-rar-ports-rars-to-read-and-write-rar.md) | Decided. Amended by D75. Amended by D76 |
 | D75 | [compress/rar follows RARLAB where rars refuses](D075-compress-rar-follows-rarlab-where-rars-refuses.md) | Decided. Amends D74. Amended by D76 |
 | D76 | [compress/rar has the capabilities of rar](D076-compress-rar-has-the-capabilities-of-rar.md) | Decided. Amends D74. Amends D75 |
+| D77 | [A workflow publishes the release of a tag](D077-a-workflow-publishes-the-release-of-a-tag.md) | Decided |

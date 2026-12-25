@@ -1,0 +1,33 @@
+name: release
+
+# A tag of the root module, such as v0.12.0, publishes a release on GitHub
+# with the message of the tag as its notes (D77). "v*" matches no tag of
+# compress/xz or compress/zstd, because it does not match a slash.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag to publish. It must exist.
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The checkout can hold a tag without its message, so fetch it again. A
+      # tag without a message of its own has no notes, and the job fails.
+      - name: publish the release
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          test "$(git cat-file -t "refs/tags/$TAG")" = tag
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-from-tag

@@ -189,20 +189,22 @@ func cabextract(t *testing.T, c []byte) ([]string, bool) {
 	return lines, true
 }
 
-// TestCABFails holds that a cabinet with a bad checksum, a folder of
-// Quantum, or a folder of LZX with a window that LZX does not have, gives no
-// file. cabextract fails on the first and the last, and the walker has no
-// decoder of Quantum.
+// TestCABFails holds that a cabinet with a bad checksum, a folder of Quantum
+// whose data or window is not one of Quantum, or a folder of LZX with a window
+// that LZX does not have, gives no file. cabextract fails on the first and the
+// last.
 func TestCABFails(t *testing.T) {
 	t.Parallel()
 	files := cabTestFiles()[:1]
 	bad := makeCAB(t, files, cabMethodNone, false)
 	bad[len(bad)-1] ^= 1
 	quantum := makeCAB(t, files, cabMethodNone, false)
-	quantum[36+6] = 2
+	quantum[36+6], quantum[36+7] = cabMethodQuantum, 15
+	small := makeCAB(t, files, cabMethodNone, false)
+	small[36+6], small[36+7] = cabMethodQuantum, 9
 	window := makeCAB(t, files, cabMethodNone, false)
 	window[36+6], window[36+7] = cabMethodLZX, 22
-	for name, c := range map[string][]byte{"checksum": bad, "quantum": quantum, "window": window} {
+	for name, c := range map[string][]byte{"checksum": bad, "quantum": quantum, "window of quantum": small, "window": window} {
 		e := walkEntry(t, slices.Concat(noise(64), c), "cab")
 		var got error
 		for _, err := range e.Members(context.Background()) {
@@ -210,6 +212,79 @@ func TestCABFails(t *testing.T) {
 		}
 		if !errors.Is(got, walk.ErrNotExtracted) {
 			t.Errorf("%s: expected %q, got: %q", name, walk.ErrNotExtracted, fmt.Sprint(got))
+		}
+	}
+}
+
+// TestCABQuantum extracts the cabinet of compress/quantum/testdata, whose
+// frames 7z decodes to the same bytes. A cabinet with a changed byte in its
+// blocks fails, because each block has a checksum.
+func TestCABQuantum(t *testing.T) {
+	t.Parallel()
+	sample, err := os.ReadFile(filepath.Join("..", "..", "..", "compress", "quantum", "testdata", "sample.cab"))
+	if err != nil {
+		t.Fatalf("expected no error, got: %v", err)
+	}
+	_, lines := walkOne(t, slices.Concat(noise(100), sample, noise(30)), "cab")
+	var got []string
+	for _, l := range lines {
+		name, data, _ := strings.Cut(l, "-rw-r--r-- ")
+		if data != "" {
+			name += fmt.Sprintf("%d %x", len(data), sha256.Sum256([]byte(data)))
+		}
+		got = append(got, name)
+	}
+	check(t, got,
+		"sample.txt 100000 ea3f30fdf5f199149eabdf47704f3c8c93e6b8ddb8cf68405cee03b871a70ad1",
+		"empty ",
+		"dir drwxr-xr-x",
+		"dir/sub drwxr-xr-x",
+		"dir/sub/second.txt 20000 bb288b9a020dd1edcbb7ed9aef55b4ff08789a449b2e700054dda76ef26e3720",
+		"dir/last.txt 583 ef5449bcbed00c6f1d90f234021879060199d35e0969343dc9fbca714aa5ebf1",
+	)
+	if want, ok := cabextract(t, sample); ok {
+		slices.Sort(lines)
+		if !slices.Equal(lines, want) {
+			t.Errorf("expected the files of cabextract, got: %d files", len(lines))
+		}
+	}
+	for _, i := range []int{len(sample) - 1, len(sample) - 5000, len(sample) - 12000} {
+		bad := slices.Clone(sample)
+		bad[i] ^= 0x10
+		var got error
+		for _, err := range walkEntry(t, bad, "cab").Members(context.Background()) {
+			got = err
+		}
+		if !errors.Is(got, walk.ErrNotExtracted) {
+			t.Errorf("byte %d: expected %q, got: %q", i, walk.ErrNotExtracted, fmt.Sprint(got))
+		}
+	}
+}
+
+// TestCABQuantumEnds extracts end.cab, whose first frame has padding and whose
+// last frame is short, and fails on window.cab, a valid cabinet with a window
+// of 1024 bytes, as cabextract does. See cabQuantum.
+func TestCABQuantumEnds(t *testing.T) {
+	t.Parallel()
+	for name, sizes := range map[string]string{"end.cab": "one.txt 20000 two.txt 12839 ", "window.cab": ""} {
+		c, err := os.ReadFile(filepath.Join("..", "..", "..", "compress", "quantum", "testdata", name))
+		if err != nil {
+			t.Fatalf("expected no error, got: %v", err)
+		}
+		var got string
+		var gotErr error
+		for m, err := range walkEntry(t, c, "cab").Members(context.Background()) {
+			if err != nil {
+				gotErr = err
+				break
+			}
+			got += fmt.Sprintf("%s %d ", m.Name, m.Size)
+		}
+		if got != sizes || (sizes == "") != errors.Is(gotErr, walk.ErrNotExtracted) {
+			t.Errorf("%s: expected %q, got: %q, %v", name, sizes, got, gotErr)
+		}
+		if fails := cabextractFails(t, c); fails >= 0 && (fails == 1) != (sizes == "") {
+			t.Errorf("%s: expected cabextract to do the same, got: %d", name, fails)
 		}
 	}
 }

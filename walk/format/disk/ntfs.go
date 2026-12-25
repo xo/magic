@@ -22,6 +22,8 @@ var NTFS = &walk.Signature{
 	Magic:       [][]byte{[]byte("\xEB\x52\x90NTFS\x20\x20\x20\x20")},
 	Description: "NTFS partition",
 	Parse:       parseNTFS,
+	Extract:     extractNTFS,
+	Carve:       true,
 }
 
 var ntfsHeader = binwalk.Struct{

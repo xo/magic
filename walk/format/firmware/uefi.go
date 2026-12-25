@@ -19,6 +19,8 @@ var UEFIVolume = &walk.Signature{
 	Magic:       [][]byte{[]byte("_FVH")},
 	Description: "UEFI PI firmware volume",
 	Parse:       parseUEFIVolume,
+	Extract:     extractUEFI,
+	Carve:       true,
 	NoRecurse:   true,
 }
 
@@ -33,6 +35,8 @@ var UEFICapsule = &walk.Signature{
 	},
 	Description: "UEFI capsule image",
 	Parse:       parseUEFICapsule,
+	Extract:     extractUEFI,
+	Carve:       true,
 	NoRecurse:   true,
 }
 

@@ -48,23 +48,27 @@ var internal = []string{
 // walker keeps it inside the output, so the gate compares the file that a
 // link of these formats names.
 var external = map[string]string{
-	"squashfs":  "sasquatch",
-	"7zip":      "7z",
-	"apfs":      "7z",
-	"arj":       "7z",
-	"compressd": "7z",
-	"cpio":      "7z",
-	"cramfs":    "7z",
-	"efigpt":    "7z",
-	"iso9660":   "7z",
-	"zip":       "7z",
-	"cab":       "cabextract",
-	"ext":       "tsk_recover",
-	"fat":       "tsk_recover",
-	"lzop":      "lzop",
-	"ubi":       "ubireader_extract_images",
-	"ubifs":     "ubireader_extract_files",
-	"yaffs":     "unyaffs",
+	"squashfs":       "sasquatch",
+	"7zip":           "7z",
+	"apfs":           "7z",
+	"arj":            "7z",
+	"compressd":      "7z",
+	"cpio":           "7z",
+	"cramfs":         "7z",
+	"efigpt":         "7z",
+	"iso9660":        "7z",
+	"zip":            "7z",
+	"cab":            "cabextract",
+	"ext":            "tsk_recover",
+	"fat":            "tsk_recover",
+	"lzop":           "lzop",
+	"ubi":            "ubireader_extract_images",
+	"ubifs":          "ubireader_extract_files",
+	"yaffs":          "unyaffs",
+	"ntfs":           "tsk_recover",
+	"pchrom":         "uefi-firmware-parser",
+	"uefi_capsule":   "uefi-firmware-parser",
+	"uefi_pi_volume": "uefi-firmware-parser",
 }
 
 // special is the text that the walker writes in place of a device or a FIFO,
@@ -325,11 +329,18 @@ func laterArchive(data []byte, names, tree []string) bool {
 		}
 		later = resolveLinks(later, "")
 		slices.Sort(later)
-		if slices.Equal(later, tree) || len(later) == 1 && len(tree) == 1 && content(later[0]) == content(tree[0]) {
+		if slices.EqualFunc(later, tree, sameLine) || len(later) == 1 && len(tree) == 1 && content(later[0]) == content(tree[0]) {
 			return true
 		}
 	}
 	return false
+}
+
+// sameLine reports whether two lines of fileLine are the same but for the bit of
+// execution, which the walker does not set for a format that binwalk-ng extracts
+// with its own code, and 7z does.
+func sameLine(a, b string) bool {
+	return strings.TrimSuffix(a, " +x") == strings.TrimSuffix(b, " +x")
 }
 
 // content returns the size and the hash of a line of fileLine, without the

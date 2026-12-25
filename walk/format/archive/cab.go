@@ -5,8 +5,10 @@
 // This file translates src/formats/cab.rs of binwalk-ng. binwalk-ng
 // extracts a cabinet with cabextract, and extractCAB writes the files that
 // cabextract writes, for the folders that are stored or compressed with
-// MSZIP or LZX. It decodes LZX with github.com/xo/magic/compress/lzx (D68),
-// as one stream over the blocks of a folder, as cabextract reads it.
+// MSZIP, LZX or Quantum. It decodes LZX with
+// github.com/xo/magic/compress/lzx (D68), as one stream over the blocks of a
+// folder, as cabextract reads it. It decodes Quantum with
+// github.com/xo/magic/compress/quantum, in cabquantum.go.
 
 package archive
 
@@ -106,9 +108,10 @@ func parseCAB(data []byte, off int) (walk.Match, error) {
 
 // The methods of compression of a folder, and the flags of a cabinet.
 const (
-	cabMethodNone  = 0
-	cabMethodMSZIP = 1
-	cabMethodLZX   = 3
+	cabMethodNone    = 0
+	cabMethodMSZIP   = 1
+	cabMethodQuantum = 2
+	cabMethodLZX     = 3
 
 	cabFlagPrev    = 1
 	cabFlagNext    = 2
@@ -129,7 +132,7 @@ type cabFolder struct {
 	start  int // the offset of its first CFDATA block
 	blocks int
 	method int
-	window int // the bits of the window of LZX
+	window int // the bits of the window of LZX or Quantum
 }
 
 // cabFile is a CFFILE entry.
@@ -307,7 +310,10 @@ func cabBlock(r *cabReader, reserve int) (block []byte, usize int, ok bool) {
 // libmspack fails: on a bad checksum, a block that does not decode, or
 // data that ends before the files end.
 func cabDecode(b []byte, f cabFolder, reserve, end int, s *cabSink) bool {
-	if f.method == cabMethodLZX {
+	switch f.method {
+	case cabMethodQuantum:
+		return cabQuantum(b, f, reserve, end, s)
+	case cabMethodLZX:
 		return cabLZX(b, f, reserve, end, s)
 	}
 	r := &cabReader{b: b, p: f.start}
@@ -442,10 +448,8 @@ func cabLZX(b []byte, f cabFolder, reserve, end int, s *cabSink) bool {
 }
 
 // extractCAB writes the files of the cabinet at off, as cabextract writes
-// them from the bytes that binwalk carves. cabextract reads the folders
-// that are compressed with Quantum too, but the walker has no decoder of
-// Quantum, so a cabinet that has such a folder fails. A cabinet that
-// continues in another one fails too, as it does in cabextract.
+// them from the bytes that binwalk carves. A cabinet that continues in
+// another one fails, as it does in cabextract.
 func extractCAB(data []byte, off int, out *walk.Output) walk.Extraction {
 	if _, err := parseCAB(data, off); err != nil {
 		return walk.Extraction{}
@@ -466,7 +470,7 @@ func extractCAB(data []byte, off int, out *walk.Output) walk.Extraction {
 		if f.folder >= len(folders) {
 			return walk.Extraction{}
 		}
-		if m := folders[f.folder].method; m != cabMethodNone && m != cabMethodMSZIP && m != cabMethodLZX {
+		if m := folders[f.folder].method; m > cabMethodLZX {
 			return walk.Extraction{}
 		}
 		byFolder[f.folder] = append(byFolder[f.folder], f)

@@ -19,6 +19,9 @@ var PCHROM = &walk.Signature{
 	Magic:       [][]byte{[]byte("\x5a\xa5\xf0\x0f")},
 	Description: "Intel serial flash for PCH ROM",
 	Parse:       parsePCHROM,
+	Extract:     extractUEFI,
+	Carve:       true,
+	NoRecurse:   true,
 }
 
 // parsePCHROM is pch_rom_parser. The magic is 16 bytes into the image.

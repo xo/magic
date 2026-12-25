@@ -229,7 +229,8 @@ return w.Close()
 
 `rar.Repair` repairs a damaged archive. `rar.CreateRecoveryVolumes` makes
 `.rev` files for an archive in volumes, and `rar.RepairVolumes` makes missing
-volumes again with them.
+volumes again with them. `rar.VolumeMap` places the bytes of stored files
+while their volumes still arrive.
 
 ## Read a Compound File
 

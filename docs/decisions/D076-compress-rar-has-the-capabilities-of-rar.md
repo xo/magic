@@ -69,6 +69,14 @@ package differs from rar:
 4. If the name of a set ends in a digit, some names of recovery volumes get a
    `_` before the numbers. rar cannot read its own names in that case.
 
+## How a program reads volumes that arrive in pieces
+
+`VolumeMap` is a port of the volume map of rars. It tells where each byte of a
+set of volumes belongs, if the files are stored without packing. The pieces
+can arrive in any order. `MappedFile.Open` decrypts and checks the data that
+the program put together. The mapped extraction of rars writes to a
+directory, so it is left out.
+
 ## What rar 7.30 does
 
 1. A solid group starts at a file without the flag of a solid file. The main

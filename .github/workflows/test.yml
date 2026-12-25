@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   # The package is pure Go (D22), so each runner tests it with cgo off, as a
-  # program that imports it builds.
+  # program that imports it builds. macos.yml tests macOS, by hand (D78).
   test:
     name: test ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -27,9 +27,6 @@ jobs:
           # Hosted arm64 Linux. Free for public repos; private repos need a
           # paid plan, in which case drop this entry.
           - {name: linux/arm64, os: ubuntu-24.04-arm}
-          # GitHub retired macos-13 and macos-14.
-          - {name: macos/amd64, os: macos-15-intel}
-          - {name: macos/arm64, os: macos-latest}
           - {name: windows/amd64, os: windows-latest}
           # Go does not support -race on windows/arm64.
           - {name: windows/arm64, os: windows-11-arm, norace: true}
@@ -88,7 +85,7 @@ jobs:
 
   # A program that imports magic builds for every target of Go. This builds
   # and vets the root module, compress/xz and compress/zstd for targets that
-  # have no runner, among them the systems of 32 bits.
+  # have no runner here, among them macOS (D78) and the systems of 32 bits.
   cross:
     name: build for other targets
     runs-on: ubuntu-latest
@@ -104,7 +101,7 @@ jobs:
 
       - name: Build
         run: |
-          for t in freebsd/amd64 freebsd/arm64 openbsd/amd64 netbsd/amd64 \
+          for t in darwin/amd64 darwin/arm64 freebsd/amd64 freebsd/arm64 openbsd/amd64 netbsd/amd64 \
             linux/386 linux/arm linux/riscv64 linux/ppc64le linux/s390x \
             linux/loong64 windows/386 android/arm64 js/wasm wasip1/wasm; do
             echo "$t"

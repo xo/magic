@@ -1,0 +1,52 @@
+name: macos
+
+# GitHub often has no free runner of macOS, and a job that gets none fails
+# its run. So a maintainer starts the tests on macOS by hand (D78).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # GitHub retired macos-13 and macos-14 (D53).
+          - {name: macos/amd64, os: macos-15-intel}
+          - {name: macos/arm64, os: macos-latest}
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build
+        run: go build ./...
+
+      # compress/xz and compress/zstd are modules of their own (D45).
+      - name: Vet
+        run: |
+          go vet ./...
+          (cd compress/xz && go vet ./...)
+          (cd compress/zstd && go vet ./...)
+
+      - name: Test without cgo
+        run: go test -count=1 -v ./...
+
+      # -race needs cgo. TestConcurrent detects from 16 goroutines at once.
+      - name: Test with the race detector
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -count=1 ./...
+
+      - name: Smoke test cmd/file
+        run: go run ./cmd/file testdata/gif.gif testdata/utf8.txt testdata/xlsx.xlsx

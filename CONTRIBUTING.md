@@ -25,11 +25,14 @@ gofmt -l .
 ```
 
 `-race` needs cgo. Without a C compiler, run the tests with
-`CGO_ENABLED=0 go test ./...`. `gofmt -l .` prints nothing when every file is
-formatted. CI runs the build, `go vet` and the tests on Linux, macOS and
-Windows. For the targets that have no runner, such as linux/386 and
-linux/arm, it builds and vets the root module, `compress/xz` and
-`compress/zstd`. On
+`CGO_ENABLED=0 go test ./...`. With `-race`, the largest tests of
+`compress/rar` run a quarter of their cases, so run them without it too.
+`gofmt -l .` prints nothing when every file is formatted.
+
+CI runs the build, `go vet` and the tests on Linux and Windows. For the other
+targets, such as macOS, linux/386 and linux/arm, it builds and vets the root
+module, `compress/xz` and `compress/zstd`. It runs no test on macOS. A
+maintainer starts `.github/workflows/macos.yml` by hand for that (D78). On
 linux/amd64, CI also fails on a file that is not formatted (D54), and runs
 golangci-lint with `.golangci.yml` (D56). Run `golangci-lint run ./...` before
 you push. A `nolint` comment gives its reason on the same line.
@@ -92,8 +95,14 @@ Tag only when a maintainer says so. The root module has a plain semver tag.
 `compress/xz/vX.Y.Z` and `compress/zstd/vX.Y.Z`.
 
 1. Push the commit to `main`, and wait for CI. Every job must pass on the
-   commit before any tag (D57).
-2. Tag the root, such as `git tag v0.5.0`, and push the tag.
+   commit before any tag (D57). CI does not test macOS, so start
+   `.github/workflows/macos.yml` too (D78).
+2. Write the notes of the release to a file outside the repository. Tag the
+   root with them, such as
+   `git tag -a --cleanup=whitespace -F notes.md v0.12.0`, and push the tag.
+   Without `--cleanup=whitespace`, git removes the headings of the notes.
+   `.github/workflows/release.yml` then publishes the release on GitHub
+   (D77).
 3. In `compress/xz/go.mod` and `compress/zstd/go.mod`, require the new
    version of the root. In `test/go.mod`, require it too. Push that commit,
    and wait for CI again.

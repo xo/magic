@@ -32,7 +32,7 @@ D32 set the project up as a port of libmagic.
 | D9 | [A handle is safe to share across goroutines](D009-a-handle-is-safe-to-share-across-goroutines.md) | Decided. Amends D6. Amended by D47 |
 | D10 | [A lookup can use other flags and leave the flags of the handle alone](D010-a-lookup-can-use-other-flags-and-leave-the-flags-of-the-handle-alone.md) | Decided. Amended by D47 |
 | D11 | [The tests expect what libmagic 5.48 reports, and file(1) is the reference](D011-the-tests-expect-what-libmagic-5-48-reports-and-file-1-is-the-reference.md) | Decided. Amended by D48 |
-| D12 | [CI builds and tests only on hosted runners](D012-ci-builds-and-tests-only-on-hosted-runners.md) | Decided. Amended by D16. Amended by D47. Amended by D53. Amended by D54. Amended by D56. Amended by D70. Amended by D78 |
+| D12 | [CI builds and tests only on hosted runners](D012-ci-builds-and-tests-only-on-hosted-runners.md) | Decided. Amended by D16. Amended by D47. Amended by D53. Amended by D54. Amended by D56. Amended by D70. Amended by D78. Amended by D81 |
 | D13 | [The script builds against the newest stable release of each dependency](D013-the-script-builds-against-the-newest-stable-release-of-each-dependency.md) | Decided. Amended by D47 |
 | D14 | [The module has no Go dependencies](D014-the-module-has-no-go-dependencies.md) | Decided. Amended by D28 |
 | D15 | [magic is set up for coding agents as every xo repository is](D015-magic-is-set-up-for-coding-agents-as-every-xo-repository-is.md) | Decided. Amended by D23 |
@@ -100,4 +100,5 @@ D32 set the project up as a port of libmagic.
 | D77 | [A workflow publishes the release of a tag](D077-a-workflow-publishes-the-release-of-a-tag.md) | Decided |
 | D78 | [macOS cannot fail CI](D078-macos-cannot-fail-ci.md) | Decided. Amends D12. Amends D53 |
 | D79 | [The walker can have new decoders](D079-the-walker-can-have-new-decoders.md) | Decided. Amends D60. Amends D68 |
-| D80 | [lzx reads LZX DELTA, and cfb reads more code pages and arrays](D080-lzx-reads-lzx-delta-and-cfb-reads-more-code-pages-and-arrays.md) | Proposed. Amends D61. Amends D62 |
+| D80 | [lzx reads LZX DELTA, and cfb reads more code pages and arrays](D080-lzx-reads-lzx-delta-and-cfb-reads-more-code-pages-and-arrays.md) | Decided. Amends D61. Amends D62 |
+| D81 | [CI runs the tests of four more targets](D081-ci-runs-the-tests-of-four-more-targets.md) | Decided. Amends D12 |

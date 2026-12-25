@@ -15,14 +15,6 @@ The cgo package and its archives left with the switch (D47), and with them
 the items about the archives, the build script and the handle. The binary
 walker is next (D31).
 
-## CI
-
-1. The `cross` job builds the targets that have no runner, such as
-   freebsd/amd64 and linux/arm, and runs nothing on them. The tests pass on
-   linux/386, on js/wasm, and on linux/arm and linux/s390x with QEMU, without
-   `compress/rar` in the last three. Question 34 of `docs/PLAN.md` asks which
-   of them CI must run. Source: D47.
-
 ## The tests
 
 10. `TestOracle` compares MIME types only with the `file` on `PATH`. The test

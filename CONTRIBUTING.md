@@ -31,7 +31,8 @@ gofmt -l .
 
 CI runs the build, `go vet` and the tests on Linux and Windows. For the other
 targets, such as macOS, linux/386 and linux/arm, it builds and vets the root
-module, `compress/xz` and `compress/zstd`. It runs no test on macOS. A
+module, `compress/xz` and `compress/zstd`. It also runs the tests of
+linux/386, linux/arm, linux/s390x and js/wasm (D81). It runs no test on macOS. A
 maintainer starts `.github/workflows/macos.yml` by hand for that (D78). On
 linux/amd64, CI also fails on a file that is not formatted (D54), and runs
 golangci-lint with `.golangci.yml` (D56). Run `golangci-lint run ./...` before

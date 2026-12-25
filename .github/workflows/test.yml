@@ -111,6 +111,47 @@ jobs:
             done
           done
 
+  # These targets have no runner, but the runner of linux/amd64 can run their
+  # tests (D81). linux/s390x stores the high byte of a number first. The tests
+  # of compress/rar are too slow in an emulator, so only linux/386 runs them.
+  emulate:
+    name: test ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {goos: linux, goarch: "386"}
+          - {goos: linux, goarch: arm, exec: qemu-arm-static, skip: /compress/rar$}
+          - {goos: linux, goarch: s390x, exec: qemu-s390x-static, skip: /compress/rar$}
+          - {goos: js, goarch: wasm, exec: go_js_wasm_exec, skip: /compress/rar$}
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install QEMU
+        if: ${{ startsWith(matrix.exec, 'qemu') }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static
+
+      - name: Test
+        env:
+          RUN: ${{ matrix.exec }}
+          SKIP: ${{ matrix.skip }}
+        run: |
+          export PATH="$PATH:$(go env GOROOT)/lib/wasm"
+          export GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }}
+          go list ./... | grep -v "${SKIP:-^$}" | xargs go test -count=1 -exec "$RUN"
+          (cd compress/xz && go test -count=1 -exec "$RUN" ./...)
+          (cd compress/zstd && go test -count=1 -exec "$RUN" ./...)
+
   # magic builds and passes its tests under TinyGo, for programs such as the
   # applets of hail (D70). walk needs os.Root, which TinyGo does not have,
   # so the job leaves it out.

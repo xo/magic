@@ -49,7 +49,7 @@ of `docs/PLAN.md`. Ask a maintainer.
 | changing `container`, which names the format inside a zip file, a Compound File or a Mobipocket book | D64, then D65 |
 | translating a file of libmagic | D29: the Go file opens with the notice of the C file, and names it |
 | tagging a release | D39, D47 and D57, then `CONTRIBUTING.md`, under Release. Tag only when a maintainer says so, and only after CI passes on the commit |
-| changing CI | D12, D70, D77 and D78, then `.github/workflows/` |
+| changing CI | D12, D70, D77, D78 and D81, then `.github/workflows/` |
 | looking for work that is known and not done | `docs/BACKLOG.md` |
 | working on the port of libmagic | D22 to D48, then `docs/PLAN.md` and `docs/BACKLOG.md`, under The port |
 | following upstream, or adding to the ledger | `docs/UPSTREAM.md`, D25, D26 and D48. After `matched` moves, run `test/oracle/build.sh` and `go generate` in `internal/table` |
@@ -191,7 +191,8 @@ cd internal/table && go generate
 
 `gofmt -l .` prints nothing when every file is formatted. CI runs the other
 commands on every runner. For the targets that have no runner, it builds
-and vets the root module, `compress/xz` and `compress/zstd` (D12, D47). It runs no oracle (D58): run the test module before you push a
+and vets the root module, `compress/xz` and `compress/zstd` (D12, D47). It
+also runs the tests of linux/386, linux/arm, linux/s390x and js/wasm (D81). It runs no oracle (D58): run the test module before you push a
 change of the port or the walker. On linux/amd64, CI also
 fails on a file that gofmt would change (D54), and runs golangci-lint with
 `.golangci.yml` (D56). Run it before you push:

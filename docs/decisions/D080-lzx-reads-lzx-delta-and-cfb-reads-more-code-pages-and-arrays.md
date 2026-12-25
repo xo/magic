@@ -1,6 +1,6 @@
 # D80. lzx reads LZX DELTA, and cfb reads more code pages and arrays
 
-Status: Proposed. Amends D61. Amends D62.
+Status: Decided. Amends D61. Amends D62.
 
 D61 and D62 left out parts of the formats that ivy reads. The backlog held
 them, and a maintainer asked on 2026-12-25 to clear it.
@@ -20,7 +20,8 @@ them, and a maintainer asked on 2026-12-25 to clear it.
 
 `cfb` does not decode the code pages with two bytes for a character: 932, 936,
 949 and 950. Their tables take about 57 KB compressed, and each program that
-imports `cfb` would hold them. Question 33 of `docs/PLAN.md` asks about them.
+imports `cfb` would hold them. ivy can convert the bytes with
+`golang.org/x/text`. This answers question 33.
 
 ## How the tests check them
 

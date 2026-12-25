@@ -117,4 +117,4 @@ b489e4298ca23935842fa458048c60987ec97537	2026-12-11	not-applicable		Disable land
 de5c40a84edc0c240d6c154cdbb402d8a2249609	2026-12-13	ported	88b4f9a	PR/209: Mia McMahill: Remove incorrect Boom/linuxdoom demo, add correct Boom and various others. It changes magic/
 10b79dc6997d7a473987570c06cc5600f8fb5bf8	2026-12-13	ported	88b4f9a	PR/208: Mia McMahill: Add mimetype for Doom wads. It changes magic/
 c80a30fce9ed623e088af5103fa088ee4fc9ce62	2026-12-14	ported	59425bd	Add Affinity Designer magic (Artem Novak). It changes magic/, tests/
-30349adcf563d00c361ead15fd93b336565d2ae8	2026-12-18	pending		PR/779: Add tsv/ssv support. It changes src/is_csv.c, tests/. file_is_csv also finds values that tabs or semicolons separate, after the comma
+30349adcf563d00c361ead15fd93b336565d2ae8	2026-12-18	ported	1ed9e35	PR/779: Add tsv/ssv support. It changes src/is_csv.c, tests/. file_is_csv also finds values that tabs or semicolons separate, after the comma

@@ -9,6 +9,7 @@
 package archive
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -300,6 +301,7 @@ type szStreams struct {
 	packSizes []int
 	folders   []szFolder
 	sizes     []int // the size of each file that has data, in order
+	keys      szKeys
 }
 
 // readFolder reads a folder.
@@ -598,7 +600,7 @@ func szDecode(arc []byte, s *szStreams, i int, w io.Writer) error {
 	for _, n := range s.packSizes[:pack] {
 		start += n
 	}
-	g := &szGraph{f: f}
+	g := &szGraph{f: f, keys: &s.keys}
 	for _, n := range s.packSizes[pack : pack+f.numPacked] {
 		src, ok := binwalk.Range(arc, start, start+n)
 		if !ok {
@@ -769,9 +771,12 @@ func (s *szSink) close() {
 	if f.link {
 		// 7zz makes a link only when its target has no ".." part, and
 		// writes an empty file in its place otherwise. It skips a link
-		// whose target is only slashes.
-		target := string(s.link)
+		// whose target is only slashes. The target ends at the first NUL,
+		// and a target that starts with a NUL gives a file with its bytes.
+		target, _, cut := strings.Cut(string(s.link), "\x00")
 		switch t := strings.TrimLeft(target, "/"); {
+		case target == "" && cut:
+			s.w.write(member{name: f.name, data: bytes.NewReader(s.link)})
 		case t == "":
 		case slices.Contains(strings.Split(t, "/"), ".."):
 			s.w.write(member{name: f.name})
@@ -809,6 +814,8 @@ func (s *szSink) Write(p []byte) (int, error) {
 		case !s.w.out.AppendFile(f.name, p[:k]):
 			s.w.stopped = true
 			return 0, errSevenZip
+		default:
+			s.w.wrote = true
 		}
 		p = p[k:]
 		s.left -= k
@@ -821,10 +828,9 @@ func (s *szSink) Write(p []byte) (int, error) {
 
 // extractSevenZip writes the files of the 7-Zip archive at off, as 7zz
 // writes them from the bytes that binwalk carves. A folder that the walker
-// cannot decode, such as one that is encrypted or has a filter, gives no
-// file. When the data of a folder fails, the file that took it keeps the
-// bytes before the failure, as 7zz keeps them, and binwalk takes the exit
-// code of that error.
+// cannot decode gives no file. When the data of a folder fails, the file that
+// took it keeps the bytes before the failure, as 7zz keeps them, and binwalk
+// takes the exit code of that error.
 func extractSevenZip(data []byte, off int, out *walk.Output) walk.Extraction {
 	m, err := parseSevenZip(data, off)
 	if err != nil {
@@ -843,13 +849,13 @@ func extractSevenZip(data []byte, off int, out *walk.Output) walk.Extraction {
 	if err != nil {
 		return walk.Extraction{}
 	}
-	w := &writer{out: out}
+	w := &writer{out: out, sevenZip: true}
 	// The files that have no data come first: the folders, and the empty
 	// files.
 	var streams []szFile
 	for i := range files {
 		f := &files[i]
-		f.name = clean(f.name)
+		f.name = binwalk.SevenZipPath(f.name, f.dir)
 		switch {
 		case f.name == "" || f.anti:
 		case f.hasStream:

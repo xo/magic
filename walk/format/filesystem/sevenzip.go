@@ -5,9 +5,11 @@ package filesystem
 import (
 	"iter"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/xo/magic/walk"
+	"github.com/xo/magic/walk/internal/binwalk"
 )
 
 // szItem is one item of an archive, as a handler of 7-Zip reports it to
@@ -55,7 +57,11 @@ type szItem struct {
 // writeSevenZip. It reports false only when out refuses the data of a file,
 // which is the limit of the output.
 func writeSevenZip(out *walk.Output, items []szItem) bool {
+	items = slices.Clone(items)
 	last := make(map[string]int, len(items))
+	for i := range items {
+		items[i].path = binwalk.SevenZipPath(items[i].path, items[i].dir)
+	}
 	for i, it := range items {
 		if !it.dir {
 			last[it.path] = i
@@ -63,7 +69,7 @@ func writeSevenZip(out *walk.Output, items []szItem) bool {
 	}
 	for i, it := range items {
 		switch {
-		case strings.Trim(it.path, "/") == "":
+		case it.path == "":
 			continue
 		case it.dir:
 			out.CreateDirectory(it.path)

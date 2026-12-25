@@ -79,6 +79,7 @@ func TestWalkYAFFS(t *testing.T) {
 			if n != 1 {
 				t.Fatalf("expected one match, got: %d", n)
 			}
+			compareBinwalk(t, data, "yaffs", off, toolCopies)
 		})
 	}
 }
@@ -119,6 +120,7 @@ func TestWalkYAFFSBinwalk(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("expected one match, got: %d", n)
 	}
+	compareBinwalk(t, b, "yaffs", 0, toolCopies)
 }
 
 // yaffsSample makes an image of the known tree, and returns the lines of

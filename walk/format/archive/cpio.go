@@ -177,7 +177,7 @@ func extractCPIO(data []byte, off int, out *walk.Output) walk.Extraction {
 		}
 		start += 1 + i
 	}
-	w := &writer{out: out}
+	w := &writer{out: out, sevenZip: true}
 	for i, it := range items {
 		if w.stopped {
 			break

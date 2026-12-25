@@ -3,6 +3,7 @@ package diff
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -11,11 +12,13 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/xo/magic/test/corpus"
@@ -24,10 +27,9 @@ import (
 )
 
 // internal are the signatures that binwalk-ng extracts with its own code
-// and that the walker extracts. binwalk-ng also extracts qnx_ifs with its own
-// code, through a crate, which the walker does not (D60). The walker extracts
-// lzfse with the decoder of compress/lzfse, rar with compress/rar, and the
-// chunks of minifs with the decoders of compress/xz (D68).
+// and that the walker extracts. The walker extracts lzfse with the decoder of
+// compress/lzfse, rar with compress/rar, and the chunks of minifs with the
+// decoders of compress/xz (D68).
 var internal = []string{
 	"android_sparse", "arcadyan", "autel", "bmp", "bzip2", "csman",
 	"dahua_zip", "dkbs", "dlink_fw", "dms", "dlink_tlv", "dlke", "dtb", "dxbc",
@@ -35,7 +37,7 @@ var internal = []string{
 	"jffs2", "jpeg", "lz4", "lzfse", "lzma", "matter_ota", "mbr", "mh01", "minifs",
 	"openssl", "pcapng", "pem_certificate", "pem_private_key",
 	"pem_public_key", "png",
-	"program_store", "rar", "riff", "romfs", "shrs", "srecord", "srecord_generic",
+	"program_store", "qnx_ifs", "rar", "riff", "romfs", "shrs", "srecord", "srecord_generic",
 	"svg", "tarball", "trx", "uimage", "vxworks_symtab", "wince", "xz",
 	"zlib", "zstd",
 }
@@ -57,7 +59,21 @@ var external = map[string]string{
 	"iso9660":   "7z",
 	"zip":       "7z",
 	"cab":       "cabextract",
+	"ext":       "tsk_recover",
+	"fat":       "tsk_recover",
+	"lzop":      "lzop",
+	"ubi":       "ubireader_extract_images",
+	"ubifs":     "ubireader_extract_files",
+	"yaffs":     "unyaffs",
 }
+
+// special is the text that the walker writes in place of a device or a FIFO,
+// as binwalk-ng does in its own code.
+var special = regexp.MustCompile(`^([bc] \d+ \d+|fifo)$`)
+
+// makesSpecial are the formats whose program makes a real device or FIFO,
+// which diskTree skips. The gate leaves out the text of the walker for them.
+var makesSpecial = []string{"ubifs", "yaffs"}
 
 // TestWalkExtractsAsBinwalk is the gate of the extractors (D49). On each
 // input of the walk corpus, binwalk extracts with -e, and the walker gives
@@ -128,7 +144,7 @@ func TestWalkExtractsAsBinwalk(t *testing.T) {
 		}
 		t.Error(msg)
 	}
-	t.Logf("%d inputs, %d extractors, %d differ", len(inputs), len(names), len(fails))
+	t.Logf("%d inputs, %d extractors, %d differ, %d of a later archive", len(inputs), len(names), len(fails), laterArchives.Load())
 }
 
 // extractCompare compares the extraction of one input, and returns how the
@@ -152,14 +168,19 @@ func extractCompare(bw *oracle.Binwalk, dir string, i int, in corpus.Input, name
 	}
 
 	got := map[string][]string{}
-	resolve := map[string]bool{} // the offsets of matches of an external format
-	partial := map[string]bool{} // the offsets of matches that 7z can decode in part
+	images := map[string][]byte{} // the images of SquashFS by their offsets
+	resolve := map[string]bool{}  // the offsets of matches of an external format
+	partial := map[string]bool{}  // the offsets where binwalk-ng can give more files than the walker
+	seven := map[string][]byte{}  // the data from each match that binwalk-ng gives to 7z
 	for e, err := range walk.WalkBytes(context.Background(), in.Data, walk.WithFormats(names...)) {
 		if err != nil {
 			return fmt.Sprintf("%s: expected no error, got: %v", in.Name, err)
 		}
 		if !e.Extractable() {
 			continue
+		}
+		if external[e.Format] == "7z" {
+			seven[strconv.FormatInt(e.Offset, 16)] = in.Data[e.Offset:]
 		}
 		// binwalk-ng gives an xz stream that is not valid to 7z.
 		if e.Format == "xz" && strings.Contains(e.Description, "malformed") && !has7z() {
@@ -172,10 +193,16 @@ func extractCompare(bw *oracle.Binwalk, dir string, i int, in corpus.Input, name
 				failed = true
 				break
 			}
+			if slices.Contains(makesSpecial, e.Format) && m.Mode.IsRegular() && m.Size < 32 && special.Match(memberBytes(m)) {
+				continue
+			}
 			tree = append(tree, memberLine(m))
 			zero = zero && !strings.Contains(m.Name, "/") && (m.Mode.IsDir() || m.Mode.IsRegular() && m.Size == 0)
 		}
 		if zero && len(tree) > 0 {
+			// binwalk-ng then runs the program again on more data, and can
+			// give other files.
+			partial[strconv.FormatInt(e.Offset, 16)] = true
 			continue
 		}
 		if !failed || partialLZMA(in.Name, e.Format) {
@@ -185,19 +212,25 @@ func extractCompare(bw *oracle.Binwalk, dir string, i int, in corpus.Input, name
 				resolve[key] = true
 				tree = resolveLinks(tree, "")
 			}
+			if e.Format == "squashfs" {
+				images[key] = in.Data[e.Offset:min(e.Offset+e.Size, int64(len(in.Data)))]
+			}
 			slices.Sort(tree)
 			got[key] = tree
 		}
 	}
 
-	// sasquatch can give other files on another run: whether it stops at a
-	// block that it cannot decompress depends on the timing of its threads
-	// (see skip in squashfs3.go). When the files of an external format
-	// differ, the gate runs binwalk again, and takes a run that matches.
+	// Whether sasquatch stops at a block that it cannot decompress depends on
+	// the timing of its threads (see skip in squashfs3.go), and binwalk-ng
+	// keeps no file then. With -ignore-errors, it does not stop, and always
+	// gives the same files. So when binwalk-ng gives no file, the files of the
+	// walker must be the files of that run. When the files of an external
+	// format differ in another way, the gate runs binwalk again, and takes a
+	// run that matches.
 	var msg string
 	for range 6 {
 		var retry bool
-		if msg, retry = binwalkCompare(bw, work, path, in.Name, names, got, resolve, partial); !retry {
+		if msg, retry = binwalkCompare(bw, work, path, in.Name, names, got, images, seven, resolve, partial); !retry {
 			break
 		}
 	}
@@ -213,7 +246,7 @@ var has7z = sync.OnceValue(func() bool {
 // binwalkCompare extracts the input with binwalk, and returns how the
 // walker differs from it, or "". It reports whether the files of an external
 // format differ.
-func binwalkCompare(bw *oracle.Binwalk, work, path, name string, names []string, got map[string][]string, resolve, partial map[string]bool) (string, bool) {
+func binwalkCompare(bw *oracle.Binwalk, work, path, name string, names []string, got map[string][]string, images, seven map[string][]byte, resolve, partial map[string]bool) (string, bool) {
 	out := filepath.Join(work, "out")
 	if err := bw.Extract(path, out, names); err != nil {
 		if strings.Contains(err.Error(), "panicked") {
@@ -248,6 +281,13 @@ func binwalkCompare(bw *oracle.Binwalk, work, path, name string, names []string,
 			continue
 		}
 		if !slices.Equal(want[k], got[k]) {
+			if len(want[k]) == 0 && images[k] != nil && slices.Equal(sasquatchTree(work, images[k]), got[k]) {
+				continue
+			}
+			if len(got[k]) == 0 && laterArchive(seven[k], names, want[k]) {
+				laterArchives.Add(1)
+				continue
+			}
 			diffs = append(diffs, fmt.Sprintf("  at 0x%s: expected %q,\n            got: %q", strings.ToUpper(k), want[k], got[k]))
 			retry = retry || resolve[k]
 		}
@@ -256,6 +296,66 @@ func binwalkCompare(bw *oracle.Binwalk, work, path, name string, names []string,
 		return fmt.Sprintf("%s:\n%s", name, strings.Join(diffs, "\n")), retry
 	}
 	return "", false
+}
+
+// laterArchives counts the matches that laterArchive accepts, in all tests.
+var laterArchives atomic.Int64
+
+// laterArchive reports whether tree, which binwalk-ng gives for a match at the
+// start of data, holds the files of an archive that starts later in data. When
+// 7z cannot open an archive, binwalk-ng runs it again on the data to the end of
+// the input. 7z then searches that data, and extracts the first archive that
+// it can open, of any format. The walker reads only the archive at the offset.
+func laterArchive(data []byte, names, tree []string) bool {
+	if len(tree) == 0 || len(data) == 0 {
+		return false
+	}
+	for e, err := range walk.WalkBytes(context.Background(), data[1:], walk.WithFormats(names...)) {
+		if err != nil {
+			return false
+		}
+		var later []string
+		for m, err := range e.Members(context.Background()) {
+			if err != nil {
+				later = nil
+				break
+			}
+			later = append(later, memberLine(m))
+		}
+		later = resolveLinks(later, "")
+		slices.Sort(later)
+		if slices.Equal(later, tree) {
+			return true
+		}
+	}
+	return false
+}
+
+// sasquatchTree returns the files that sasquatch -ignore-errors writes of
+// the image img, or nil when it stops.
+func sasquatchTree(work string, img []byte) []string {
+	dir := filepath.Join(work, "sasquatch")
+	defer func() { _ = os.RemoveAll(dir) }()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil
+	}
+	if err := os.WriteFile(filepath.Join(work, "image.sqsh"), img, 0o600); err != nil {
+		return nil
+	}
+	cmd := exec.Command("sasquatch", "-ignore-errors", "../image.sqsh")
+	cmd.Dir = dir
+	// The exit code is 2 when it skipped a file or could not make a device.
+	var exit *exec.ExitError
+	if err := cmd.Run(); err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 2) {
+		return nil
+	}
+	tree, err := diskTree(dir)
+	if err != nil {
+		return nil
+	}
+	tree = resolveLinks(tree, filepath.ToSlash(dir))
+	slices.Sort(tree)
+	return tree
 }
 
 // partialLZMA reports whether binwalk-ng can give a part of the files of a
@@ -286,9 +386,14 @@ func memberLine(m *walk.Member) string {
 	case m.Mode&fs.ModeSymlink != 0:
 		return m.Name + " -> " + m.Link
 	}
+	return fileLine(m.Name, memberBytes(m), m.Mode&0o001 != 0)
+}
+
+// memberBytes returns the content of a regular file.
+func memberBytes(m *walk.Member) []byte {
 	r, _ := m.Open()
 	b, _ := io.ReadAll(r)
-	return fileLine(m.Name, b, m.Mode&0o001 != 0)
+	return b
 }
 
 // fileLine describes a regular file by its name, size, hash, and bit of
@@ -307,6 +412,12 @@ func diskTree(dir string) ([]string, error) {
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || p == dir {
 			return err
+		}
+		// An image can hold a file or a folder that its owner cannot read.
+		if d.IsDir() || d.Type().IsRegular() {
+			if fi, err := d.Info(); err == nil && fi.Mode()&0o700 != 0o700 {
+				_ = os.Chmod(p, fi.Mode()|0o700)
+			}
 		}
 		rel, _ := filepath.Rel(dir, p)
 		rel = filepath.ToSlash(rel)

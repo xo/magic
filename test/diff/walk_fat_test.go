@@ -83,6 +83,7 @@ func TestWalkFAT(t *testing.T) {
 			if !slices.Equal(got, exp) {
 				t.Errorf("expected %q,\n got: %q", exp, got)
 			}
+			compareBinwalk(t, data, "fat", 0, toolCopies)
 		})
 	}
 }

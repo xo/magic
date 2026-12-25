@@ -52,6 +52,7 @@ func TestWalkEXT(t *testing.T) {
 			if !slices.Equal(got, exp) {
 				t.Errorf("expected %q,\n got: %q", exp, got)
 			}
+			compareBinwalk(t, tskPad(b, off), "ext", off, toolCopies)
 		})
 	}
 }

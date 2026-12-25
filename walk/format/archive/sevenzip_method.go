@@ -62,6 +62,7 @@ var szFilters = map[string]func(props []byte) (szConverter, bool){
 	szIDARMT:  szBranchFilter(szARMTConvert),
 	szIDSPARC: szBranchFilter(szSPARCConvert),
 	szIDARM64: newSzARM64,
+	szIDRISCV: newSzRISCV,
 }
 
 // szGraph decodes the coders of a folder.
@@ -69,6 +70,7 @@ type szGraph struct {
 	f       *szFolder
 	packs   [][]byte // the packed streams, in the order of f.packed
 	firstIn []int    // the index of the first input stream of each coder
+	keys    *szKeys  // the keys of the archive, for 7zAES
 }
 
 // decode writes the output of the coder j to w. depth counts the coders
@@ -90,8 +92,14 @@ func (g *szGraph) decode(j int, w io.Writer, depth int) error {
 		return fw.flush()
 	}
 	m, ok := szMethods[c.id]
-	if !ok {
+	if !ok && c.id != szIDAES {
 		return errSevenZip
+	}
+	if c.id == szIDLZMA && g.f.sizes[j] == 0 {
+		// 7z writes a stream of LZMA for each stream of BCJ2, and a file with
+		// no code has no calls and no jumps. The decoder of LZMA rejects a
+		// stream that gives nothing.
+		return nil
 	}
 	in := make([][]byte, c.numIn)
 	for k := range in {
@@ -100,6 +108,9 @@ func (g *szGraph) decode(j int, w io.Writer, depth int) error {
 			return err
 		}
 		in[k] = b
+	}
+	if c.id == szIDAES {
+		return g.keys.decode(c, in, g.f.sizes[j], w)
 	}
 	return m(c, in, g.f.sizes[j], w)
 }

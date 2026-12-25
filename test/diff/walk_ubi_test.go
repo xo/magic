@@ -61,6 +61,7 @@ func TestWalkUBI(t *testing.T) {
 		if n != 1 {
 			t.Errorf("expected %q, got: %q", "1 match", fmt.Sprintf("%d matches", n))
 		}
+		compareBinwalk(t, data, "ubifs", off, toolCopies)
 	})
 	t.Run("ubi", func(t *testing.T) {
 		t.Parallel()
@@ -102,6 +103,7 @@ func TestWalkUBI(t *testing.T) {
 		if !sawUBI || !sawFS {
 			t.Errorf("expected %q, got: %q", "ubi true, ubifs true", fmt.Sprintf("ubi %t, ubifs %t", sawUBI, sawFS))
 		}
+		compareBinwalk(t, data, "ubi", off, toolCopies)
 	})
 }
 

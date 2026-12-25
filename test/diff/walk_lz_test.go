@@ -84,6 +84,7 @@ func TestWalkLZOP(t *testing.T) {
 			t.Fatalf("expected no error, got: %v", err)
 		}
 		lzExpect(t, "lzop", src, 0x123, "walk.txt", exp)
+		compareBinwalk(t, src, "lzop", 0, toolCopies)
 	}
 }
 

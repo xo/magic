@@ -436,11 +436,15 @@ func (r *ubifsReader) writeFile(out *walk.Output, p string, in *ubifsInode) erro
 // zlib data is raw deflate. errCompression means that the walker has no
 // decoder of zstd.
 func ubifsDecompress(d ubifsData) ([]byte, error) {
-	limit := max(int(d.size), ubifsBlockSize)
+	// A block has 4096 bytes. maxBlock holds the memory for damaged data down.
+	const maxBlock = 1 << 20
+	limit := min(max(int(d.size), ubifsBlockSize), maxBlock)
 	switch d.compr {
 	case 1:
 		return lzo.Decode(d.payload, limit)
 	case 2:
+		// ubi_reader takes all the data that a damaged node inflates to.
+		limit = maxBlock
 		b, err := io.ReadAll(io.LimitReader(flate.NewReader(bytes.NewReader(d.payload)), int64(limit)+1))
 		if err != nil {
 			return nil, fmt.Errorf("ubifs: %w", err)

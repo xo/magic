@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/xo/magic/walk"
+	"github.com/xo/magic/walk/internal/binwalk"
 )
 
 func init() {
@@ -35,8 +36,8 @@ func parent(out *walk.Output, name string) bool {
 }
 
 // clean drops the parts "." and "" of a path, such as the "./" that starts
-// each name of many archives, as tar and 7zz drop them. Output keeps a part
-// ".", and cleans the parts "..".
+// each name of many archives. Output keeps a part ".", and cleans the parts
+// "..".
 func clean(name string) string {
 	parts := strings.Split(name, "/")
 	parts = slices.DeleteFunc(parts, func(p string) bool { return p == "." || p == "" })
@@ -60,12 +61,18 @@ type writer struct {
 	out     *walk.Output
 	wrote   bool // at least one member was written
 	stopped bool // a write reached the limit of the output
+
+	sevenZip bool // binwalk-ng extracts the format with 7z, which names the files
 }
 
 // write writes m. A member that cannot be written, such as one whose path
 // exists, is skipped, as tar and 7zz report it and go on.
 func (w *writer) write(m member) {
-	m.name = clean(m.name)
+	if w.sevenZip {
+		m.name = binwalk.SevenZipPath(m.name, m.mode.IsDir())
+	} else {
+		m.name = clean(m.name)
+	}
 	if m.name == "" {
 		return
 	}

@@ -84,7 +84,9 @@ func szDecodeBCJ2(_ *szCoder, in [][]byte, size int, w io.Writer) error {
 	main, call, jump := in[0], in[1], in[2]
 	r := &szBCJ2Range{in: in[3]}
 	r.init()
-	if r.bad {
+	// 7z writes nothing when the range coder does not start with a byte of 0,
+	// or when its code is over the first range.
+	if r.bad || in[3][0] != 0 || r.code == r.rng {
 		return errSevenZip
 	}
 	const chunk = 64 << 10

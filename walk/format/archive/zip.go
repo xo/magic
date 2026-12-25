@@ -45,7 +45,7 @@ func extractZIP(data []byte, off int, out *walk.Output) walk.Extraction {
 		return walk.Extraction{OK: true}
 	}
 	b := data[off:]
-	w := &writer{out: out}
+	w := &writer{out: out, sevenZip: true}
 	entries, ok := zipCentral(b)
 	if !ok {
 		zipLocal(w, b)

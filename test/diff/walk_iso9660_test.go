@@ -76,6 +76,7 @@ func TestWalkISO9660(t *testing.T) {
 			if want, ok := sevenZipTree(t, img); ok && !slices.Equal(got, want) {
 				t.Errorf("expected %q,\n got: %q", want, got)
 			}
+			compareBinwalk(t, b, "iso9660", 0, toolCopies)
 		})
 	}
 }

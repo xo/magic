@@ -49,6 +49,7 @@ type sqfs3 struct {
 	noGuids      int
 	frags        []frag3
 
+	first    int        // the decompressor that the superblock names, which is gzip before 4.0
 	detected int        // the decompressor that worked, as detected_compressor_index
 	adaptive lzmaParams // the properties that lzma-adaptive found
 	lzma     lzmaDec
@@ -313,19 +314,19 @@ const (
 )
 
 // uncompress is compressor_uncompress of sasquatch. It tries the
-// decompressor that worked before, then gzip, then each other in turn, and
-// keeps the first that gives data.
+// decompressor that worked before, then the one of the superblock, then each
+// other in turn, and keeps the first that gives data.
 func (s *sqfs3) uncompress(src []byte, outsize int) ([]byte, bool) {
-	if s.detected != sqGzip {
+	if s.detected != s.first {
 		if b, ok := s.decoder(s.detected, src, outsize); ok {
 			return b, true
 		}
 	}
-	if b, ok := s.decoder(sqGzip, src, outsize); ok {
+	if b, ok := s.decoder(s.first, src, outsize); ok {
 		return b, true
 	}
 	for i := range sqDecoders {
-		if i == sqGzip || i == s.detected {
+		if i == s.first || i == s.detected {
 			continue
 		}
 		if b, ok := s.decoder(i, src, outsize); ok {

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // BinwalkMatch is one match of binwalk, from the JSON of its option -l.
@@ -180,6 +181,18 @@ func (b *Binwalk) Recurse(path, work string, include []string, depth int) (map[s
 	for n := 0; len(queue) > 0; n++ {
 		f := queue[0]
 		queue = queue[1:]
+		if !utf8.ValidString(f.path) {
+			// binwalk writes the path to its JSON, and writes no analysis for a
+			// path that is not valid UTF-8.
+			if err := os.MkdirAll(work, 0o755); err != nil {
+				return nil, fmt.Errorf("making %s: %w", work, err)
+			}
+			name := filepath.Join(work, fmt.Sprintf("%d.bin", n))
+			if err := os.Rename(f.path, name); err != nil {
+				return nil, fmt.Errorf("renaming a file for binwalk: %w", err)
+			}
+			f.path = name
+		}
 		a, err := b.analyze(f.path, filepath.Join(work, fmt.Sprint(n)), include)
 		if err != nil {
 			return nil, err

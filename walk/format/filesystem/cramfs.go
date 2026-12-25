@@ -309,7 +309,7 @@ func (c *cramfs) path(i int) string {
 	var names []string
 	for ; i >= 0; i = c.nodes[i].parent {
 		node := c.nodes[i].offset
-		names = append(names, binwalk.CString(c.img[node+cramfsNodeSize:node+cramfsNodeSize+c.nameLen(node)]))
+		names = append(names, string(binwalk.CStringBytes(c.img[node+cramfsNodeSize:node+cramfsNodeSize+c.nameLen(node)])))
 	}
 	var b bytes.Buffer
 	for j := len(names) - 1; j >= 0; j-- {

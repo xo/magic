@@ -546,7 +546,7 @@ func ubiImages(blocks []*ubiBlock) ([]ubiImage, bool) {
 // "ubifs-root/<name of that copy>", as
 // "img-<image sequence number>_vol-<name of the volume>.ubifs". A volume
 // holds its logical erase blocks in order, and a missing one is a block of
-// bytes 0xFF. A volume that has no block gives no file.
+// bytes 0xFF. A volume that has no block gives an empty file.
 //
 // The walker then finds the UBIFS image in each file, which binwalk
 // extracts in a walk of members with ubireader_extract_files.
@@ -587,9 +587,6 @@ func extractUBI(data []byte, off int, out *walk.Output) walk.Extraction {
 			return walk.Extraction{}
 		}
 		for _, v := range im.volumes {
-			if len(v.blocks) == 0 {
-				continue
-			}
 			// ubi_reader cannot open a file whose name has a slash or a NUL.
 			if strings.ContainsAny(v.name, "/\x00") {
 				return walk.Extraction{}

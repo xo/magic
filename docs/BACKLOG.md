@@ -170,16 +170,16 @@ Phases W1 to W5 of D52 ported the 111 signatures of binwalk 3, in the
 packages under `walk/format/`. D60 moved the walker to binwalk-ng, the fork
 that is maintained, with its 114 signatures and its fixes, and with no new
 decoder. D68 lets it use the decoders of `compress/` that exist. The walker
-extracts 50 of the 52 formats that binwalk-ng extracts with its own code,
+extracts 51 of the 52 formats that binwalk-ng extracts with its own code,
 and 15 of the 24 formats that it extracts with programs. binwalk-ng added
 `minifs` on 2026-11-20, its 115th signature. The three gates in `test/diff`
-give the same matches, files and walks as binwalk-ng on 2366 inputs, and a
+give the same matches, files and walks as binwalk-ng on 2373 inputs, and a
 test for each file system and archive compares its files with a tool or with
 the tree that made it. These are left:
 
 1. Formats that the walker finds and does not extract:
-   - `rar` and `qnx_ifs`, which binwalk-ng extracts with crates of its own.
-     They need decoders that `compress/` does not have (D60, D68). A bare QNX imagefs,
+   - `qnx_ifs`, which binwalk-ng extracts with a crate of its own. It needs
+     decoders that `compress/` does not have (D60, D68). A bare QNX imagefs,
      and an image that is not compressed, need no decoder.
    - `arj`, `apfs` and `efigpt`, which binwalk-ng extracts with 7z.
      binwalk-ng runs 7z again on all the data to the end of the file when
@@ -217,16 +217,21 @@ the tree that made it. These are left:
    installed, `TestWalkExtractsAsBinwalk` compares SquashFS with binwalk-ng,
    which runs it.
 7. `FuzzWalk` in `walk/format/all` fuzzes every format with the walk of
-   members. Runs of 3 and 4 minutes found no panic and no input over 5
-   seconds, and a run of 2 minutes no input over 1 second. The rate drops at
-   times while the fuzzer minimizes a new input. CI runs only its seeds.
-   It did not run again after the move to binwalk-ng.
+   members. On 2026-12-25, runs of 200 seconds in all made 263,971 calls, and
+   found no panic and no input over 5 seconds. Give it the flag
+   `-fuzzminimizetime 1x`. Without it, the fuzzer spends most of its time on
+   making its new inputs smaller. CI runs only its seeds.
 8. Under a heavy load, sasquatch fails more often, and binwalk-ng can exit
    before its worker starts. The clients retry, and the extraction gate
    runs each input that differs once more, alone, but not without limit.
 9. delink tries the keys of the format DLK in the order of a HashMap of
    Rust, which is random, and the walker in the order of their names. No
    sample of `dlke`, `dkbs` or `encfw` decrypts yet.
+10. binwalk-ng uses rars 0.13.4, and `compress/rar` ports a later version.
+    When a damaged header of RAR 2.0 gives a file too large a size, the
+    walker extracts the archive and binwalk-ng does not. `TestWalkRAR` counts
+    these apart. When binwalk-ng updates rars, remove `endsEarly` from the
+    test.
 
 Before the work started, on 2026-11-15, the three models of the plan said
 this:

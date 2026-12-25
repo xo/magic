@@ -84,12 +84,13 @@ binwalk-ng has 115 signatures: the 111 of binwalk 3, and `eva`,
 extract them. In the tables, "binwalk-ng" means that its own code extracts
 the format, a program name means that program extracts it, and "none" means
 that binwalk-ng only finds it. A short signature has "(short)" after its
-name. The walker extracts every format of binwalk-ng's own code but `rar`
-and `qnx_ifs`, which need decoders that the walker does not have (D60). It
-decodes `lzfse` with `compress/lzfse`, and the chunks of `minifs` with
-`compress/xz` (D68). It also extracts 14 of the 23 formats of the programs.
-It does not extract `arj`, `apfs`, `efigpt`, `ntfs`, `dmg`, `linux_kernel`,
-`pchrom`, `uefi_capsule` and `uefi_pi_volume`.
+name. The walker extracts every format of binwalk-ng's own code but
+`qnx_ifs`, which needs decoders that the walker does not have (D60). It
+decodes `lzfse` with `compress/lzfse`, reads `rar` with `compress/rar`, and
+decodes the chunks of `minifs` with `compress/xz` (D68). It also extracts 14
+of the 23 formats of the programs. It does not extract `arj`, `apfs`,
+`efigpt`, `ntfs`, `dmg`, `linux_kernel`, `pchrom`, `uefi_capsule` and
+`uefi_pi_volume`.
 
 Compressed data:
 
@@ -109,7 +110,7 @@ Archives:
 | `zip`, `7zip`, `cpio`, `arj` | `7z`. The walker has no decoder for `arj` |
 | `tarball`, `dahua_zip` (a zip file with a changed header) | binwalk-ng |
 | `cab` | `cabextract`. The walker reads the folders that are stored, or compressed with MSZIP or LZX. It decodes LZX with `compress/lzx`, as one stream over the blocks of a folder, as cabextract reads it (D68). It has no decoder of Quantum |
-| `rar` | binwalk-ng, with the crate `rars`. The walker only finds it |
+| `rar` | binwalk-ng, with the crate `rars` and no password. The walker reads it with `compress/rar`, a port of `rars` (D68). As in binwalk-ng, a link gives no file, and one file that fails makes the extraction fail. The walker stops at a link of RAR 1.5 to 4 with a target of 16 MiB or more, a limit that `rars` does not have |
 | `deb` | none |
 
 File systems and disk images:
@@ -412,11 +413,14 @@ The walker follows binwalk-ng as the port follows libmagic (D49, D60):
    the bytes, the target of a link and the bit of execution. It covers the
    formats that binwalk-ng extracts with its own code, and the formats that
    it extracts with 7z, sasquatch and cabextract, when they are installed.
-   The walker does not extract rar and QNX IFS, which binwalk-ng decodes
-   with crates of its own (D60), so the gate leaves them out.
+   The walker does not extract QNX IFS, which binwalk-ng decodes with a crate
+   of its own (D60), so the gate leaves it out.
    `TestWalkDecodes` and the tests of
    `walk/format/archive` check them against data that Go makes. The walker
-   decodes lzfse with `compress/lzfse`, and the gate compares it (D68).
+   decodes lzfse with `compress/lzfse` and rar with `compress/rar`, and the
+   gate compares them (D68). `TestWalkRAR` writes RAR archives of each version
+   and with each option, changes and cuts them, and compares the files with
+   binwalk-ng too.
 5. `TestWalkRecursesAsBinwalk` walks each input with `WithDepth`, and
    compares the matches of each file inside an extraction with binwalk.
 6. `TestWalkSquashFS` makes SquashFS images with mksquashfs, with each
@@ -441,7 +445,7 @@ The walker follows binwalk-ng as the port follows libmagic (D49, D60):
 8. Each parser is fuzzed, in a later step. A parser reads hostile bytes, and
    must not panic or read past its limits.
 
-Nine things of binwalk-ng need care in the gates:
+Ten things of binwalk-ng need care in the gates:
 
 1. binwalk 3 sorted its matches by offset and then by a random identifier,
    so of two matches of the same confidence at one offset, it kept a random
@@ -477,6 +481,10 @@ Nine things of binwalk-ng need care in the gates:
    it is not. The walker does as binwalk-ng on ext4. On a file system such as
    btrfs, the gate does not compare a match that gives only empty files and
    empty folders.
+10. binwalk-ng uses rars 0.13.4, and `compress/rar` ports a later version.
+    When a damaged header of RAR 2.0 gives a file too large a size,
+    `compress/rar` takes the data up to the place where its checksum is
+    right, and rars 0.13.4 fails. `TestWalkRAR` counts these archives apart.
 
 The gate compares the files of an outside program only when that program
 is installed: 7z, sasquatch and cabextract. The other programs of the
@@ -496,11 +504,11 @@ phase W4 are the least sure.
 | W4 | the other file systems of firmware | `cramfs`, `jffs2`, `yaffs`, `ubi`, `ubifs`, `iso9660`, `fat`, `ext` | 10 to 20 |
 | W5 | the formats that binwalk decrypts or changes, and the rest | `encfw` and the others with keys, `7zip`, `cab`, `lz4`, `lzop`, `uefi_*`, `srecord`, `linux_kernel` | 5 to 10 |
 
-`rar`, `ntfs`, `apfs`, `dmg`, `qnx_ifs`, `arj` and `efigpt` stay "find only"
+`ntfs`, `apfs`, `dmg`, `qnx_ifs`, `arj` and `efigpt` stay "find only"
 until a maintainer asks for them. Each one is a large parser, or needs a
 decoder that Go does not have. D60 adds no decoder. D68 lets the walker use
-the decoders of `compress/` that exist: `lzfse` and the LZX of `cab` now
-extract. `dmg` stays "find only", because the walker cannot write the bytes
+the decoders of `compress/` that exist: `lzfse`, `rar` and the LZX of `cab`
+now extract. `dmg` stays "find only", because the walker cannot write the bytes
 that dmg2img writes from damaged data.
 
 ## The answers

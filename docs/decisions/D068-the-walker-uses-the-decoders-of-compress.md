@@ -16,8 +16,7 @@ needs these formats too.
    its data, the walker uses that decoder. The walker writes the files of
    binwalk-ng, as D49 and D60 say.
 2. The walker writes no new decoder. The rule of D60 stays for each format
-   that needs a decoder that `compress/` does not have, such as rar and QNX
-   IFS.
+   that needs a decoder that `compress/` does not have, such as QNX IFS.
 3. The decoders of D61 and D63 use only the standard library, so `go.mod`
    keeps no `require` line (D14). They stay out of the registry of D45.
 
@@ -38,6 +37,10 @@ needs these formats too.
    `compress/lzx/testdata/sample.cab`, with the checksums of its blocks set.
    A folder of Quantum still fails, because `compress/` has no decoder of
    Quantum.
+3. `rar`. The walker reads the archive with `compress/rar` (D74), as
+   binwalk-ng reads it with the crate rars. The extraction gate and
+   `TestWalkRAR` compare the files. This came on 2026-12-25, after
+   `compress/rar`.
 
 ## How the walker reads LZX as cabextract reads it
 

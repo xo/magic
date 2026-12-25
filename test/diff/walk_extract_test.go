@@ -24,10 +24,10 @@ import (
 )
 
 // internal are the signatures that binwalk-ng extracts with its own code
-// and that the walker extracts. binwalk-ng also extracts rar and qnx_ifs
-// with its own code, through crates, which the walker does not (D60). The
-// walker extracts lzfse with the decoder of compress/lzfse, and the chunks of
-// minifs with the decoders of compress/xz (D68).
+// and that the walker extracts. binwalk-ng also extracts qnx_ifs with its own
+// code, through a crate, which the walker does not (D60). The walker extracts
+// lzfse with the decoder of compress/lzfse, rar with compress/rar, and the
+// chunks of minifs with the decoders of compress/xz (D68).
 var internal = []string{
 	"android_sparse", "arcadyan", "autel", "bmp", "bzip2", "csman",
 	"dahua_zip", "dkbs", "dlink_fw", "dms", "dlink_tlv", "dlke", "dtb", "dxbc",
@@ -35,7 +35,7 @@ var internal = []string{
 	"jffs2", "jpeg", "lz4", "lzfse", "lzma", "matter_ota", "mbr", "mh01", "minifs",
 	"openssl", "pcapng", "pem_certificate", "pem_private_key",
 	"pem_public_key", "png",
-	"program_store", "riff", "romfs", "shrs", "srecord", "srecord_generic",
+	"program_store", "rar", "riff", "romfs", "shrs", "srecord", "srecord_generic",
 	"svg", "tarball", "trx", "uimage", "vxworks_symtab", "wince", "xz",
 	"zlib", "zstd",
 }

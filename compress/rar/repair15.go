@@ -45,12 +45,23 @@ func (p *repairer) repair15(start int64) (*image, error) {
 		p.report.Format = v.format()
 	}
 	var places []int64
+	sure := false
 	if v != nil && v.recovery > 0 {
-		places = []int64{v.recovery}
-	} else if !clean {
+		// Where data moved, any byte can look like the header of a record that
+		// the end of the file cuts off. Then the record can be elsewhere.
+		_, err := x.block(v.recovery - x.sfx)
+		if err != nil && !ownError(err) {
+			return nil, err
+		}
+		sure = err == nil
+	}
+	if !sure && !clean {
 		if places, err = p.findRecords15(x); err != nil {
 			return nil, err
 		}
+	}
+	if v != nil && v.recovery > 0 {
+		places = append(places, v.recovery)
 	}
 	var partial *image
 	var found int64

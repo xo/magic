@@ -131,6 +131,30 @@ func TestRepairRecord(t *testing.T) {
 	}
 }
 
+// TestRepairFalseRecord takes bytes away, so that the headers seem to go on in the
+// data of a file. That data looks like the header of a recovery record that the
+// end of the archive cuts off.
+func TestRepairFalseRecord(t *testing.T) {
+	t.Parallel()
+	false15 := append([]byte{0, 0, head15Protect, 0, 0x80, 0xff, 0xff}, noise(9000)...)
+	for _, format := range []Format{RAR20, RAR29} {
+		o := &WriterOptions{Format: format, Store: true, Recovery: 5}
+		whole := archive(t, o, []sample{{name: "a.bin", data: noise(9000)}, {name: "b.bin", data: false15}})[0]
+		r := openArchive(t, [][]byte{whole}, "")
+		first, second := r.Files[0].parts[0], r.Files[1].parts[0]
+		moved := int(second.off - first.off - first.size)
+		b := slices.Delete(bytes.Clone(whole), 5000, 5000+moved)
+		v, err := (&repairer{}).parser15(bytes.NewReader(b), int64(len(b)), 0).parse()
+		if err != nil || v.recovery == 0 || v.recovery == r.RecoveryOffset-int64(moved) {
+			t.Fatalf("%s: expected a false record, got: %+v, %v", formatName(format), v, err)
+		}
+		out, report, err := repairBytes(b, nil)
+		if err != nil || !report.Verified || report.RecordError != nil || !bytes.Equal(out, whole) {
+			t.Errorf("%s: expected the original archive, got: %+v and %v", formatName(format), report, err)
+		}
+	}
+}
+
 // TestRepairMovedAndDamaged takes bytes away in one sector of RAR 2.0 to 4.x, and
 // damages another sector that has the same parity sector.
 func TestRepairMovedAndDamaged(t *testing.T) {

@@ -98,6 +98,32 @@ Phases 2 to 4 found these. None of them changes an answer of the gates.
     (`shared_tree.rs`), with the same bytes. One program file in RAR 2.9 at
     level 1 or 3 can take up to 20% longer with two goroutines. Source: D74.
 
+## More archive formats
+
+On 2026-12-26 a maintainer decided to port none of these now. D79 holds the
+rules for a new decoder.
+
+40. magic names an ACE archive, but nothing in `compress/` reads or writes one.
+    The sources, as their own documents describe them on 2026-12-26:
+    - `github.com/droe/acefile`, in Python, under the BSD 2-clause license. It
+      reads ACE 1.0 and 2.0 with every mode, passwords and volumes, and it
+      writes nothing. `github.com/droe/acefile-testdata` holds test archives.
+    - `github.com/seb3773/ace-c`, in C, under the text of the BSD 2-clause
+      license, which names no copyright holder. It reads and writes ACE 1.0 and
+      2.x. Its author disassembled the closed programs of ACE, and the
+      repository holds copies of them. Before a port, a maintainer must decide
+      if this origin is acceptable.
+    - `github.com/mkrueger/unarc-rs`, in Rust. Its reader of ACE comes from
+      acefile.
+    - `github.com/mgvs/go-unace`, in Go, is not a candidate. The Public UnAce
+      Licence does not allow its code in a program that makes ACE archives.
+41. If magic needs a full set of decoders for old archives, consider a port of
+    all of `github.com/mkrueger/unarc-rs`, which is under the MIT license or
+    the Apache license 2.0. It reads formats that magic does not decode, such
+    as LHA, ZOO, ARC, HA, UC2, SQZ, HYP and the disk images of the Amiga and
+    the Commodore 64. It only reads, so each encoder needs another source.
+    `compress/arj` already ports a part of it (D79).
+
 ## The binary walker
 
 The maintainers want magic to do the work of binwalk too: walk a binary file,

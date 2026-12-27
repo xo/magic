@@ -96,7 +96,25 @@ Phases 2 to 4 found these. None of them changes an answer of the gates.
     and solid archives of RAR 1.3 to 2.0, the encryption, the checksums and the
     recovery record. rars searches the matches of RAR 5 on several threads
     (`shared_tree.rs`), with the same bytes. One program file in RAR 2.9 at
-    level 1 or 3 can take up to 20% longer with two goroutines. Source: D74.
+    level 1 or 3 can take up to 20% longer with two goroutines. hail packed a
+    text of 36 MB in RAR 5 at the default level: 20.3 seconds with 1 goroutine
+    and 14.6 with 16 processors. rar 7.30 took 9.1 and 1.5 seconds.
+    Source: D74, and the session of hail on 2026-12-27.
+42. `WriterOptions` has no limit on the memory that the goroutines take.
+    `MaxMemory` does not count it, and the documentation gives no number. hail
+    estimates 16 MB for each goroutine, and 8 times the size of the file that
+    it packs. No test of magic measured this. hail picks the number of
+    goroutines from the free memory. Source: the session of hail on
+    2026-12-27.
+43. `WriterOptions.Filter` cannot turn off one kind of filter and keep the
+    automatic choice of the others, as the switches `-mcd-` and `-mce-` of rar
+    do. `FilterNone` turns off all of them. Source: the session of hail on
+    2026-12-27.
+44. A solid archive of RAR 5 takes only `FilterAuto` and `FilterNone`. The
+    other kinds give `ErrOption`. Source: the session of hail on 2026-12-27.
+45. `CodingPPMd` has no option for the order and the memory of the model, as
+    the switch `-mc10:40t` of rar has. Source: the session of hail on
+    2026-12-27.
 
 ## More archive formats
 
